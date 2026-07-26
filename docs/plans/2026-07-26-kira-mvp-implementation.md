@@ -6,7 +6,7 @@
 
 **Architecture:** A deterministic TypeScript runtime owns the REPL, session state, permissions, delegation, and evidence collection. A persistent read-only Codex reasoner returns schema-constrained decisions; an isolated workspace-write Codex worker handles each engineering task. All external processes sit behind injectable interfaces so unit and integration tests do not require a live model.
 
-**Tech Stack:** Node.js 20+, TypeScript, npm, Zod, Vitest, Node built-ins (`child_process`, `readline`, `fs`, `crypto`)
+**Tech Stack:** Node.js 20.19+, TypeScript, npm, Zod, Vitest, Node built-ins (`child_process`, `readline`, `fs`, `crypto`)
 
 ---
 
@@ -63,13 +63,13 @@ describe("KIRA_VERSION", () => {
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20.19.0"
   },
   "dependencies": {
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@types/node": "^26.1.1",
+    "@types/node": "^20.19.0",
     "tsx": "^4.23.1",
     "typescript": "^7.0.2",
     "vitest": "^4.1.10"
