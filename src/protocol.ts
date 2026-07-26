@@ -70,10 +70,20 @@ export const WorkerResultSchema = z.discriminatedUnion("status", [
   NeedsInputWorkerResultSchema,
 ]);
 
+export const DecisionEnvelopeSchema = z.strictObject({
+  decision: DecisionSchema,
+});
+
+export const WorkerResultEnvelopeSchema = z.strictObject({
+  result: WorkerResultSchema,
+});
+
 export type TaskBrief = z.infer<typeof TaskBriefSchema>;
 export type Decision = z.infer<typeof DecisionSchema>;
 export type VerificationResult = z.infer<typeof VerificationResultSchema>;
 export type WorkerResult = z.infer<typeof WorkerResultSchema>;
+export type DecisionEnvelope = z.infer<typeof DecisionEnvelopeSchema>;
+export type WorkerResultEnvelope = z.infer<typeof WorkerResultEnvelopeSchema>;
 
 const stringSchema = {
   type: "string",
@@ -120,43 +130,50 @@ const taskBriefJsonSchema = {
 } as const;
 
 export const DecisionJsonSchema = {
-  oneOf: [
-    {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        action: {
-          const: "respond",
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    decision: {
+      anyOf: [
+        {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            action: {
+              const: "respond",
+            },
+            response: nonEmptyStringSchema,
+          },
+          required: ["action", "response"],
         },
-        response: nonEmptyStringSchema,
-      },
-      required: ["action", "response"],
-    },
-    {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        action: {
-          const: "ask_user",
+        {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            action: {
+              const: "ask_user",
+            },
+            question: nonEmptyStringSchema,
+            reason: nonEmptyStringSchema,
+          },
+          required: ["action", "question", "reason"],
         },
-        question: nonEmptyStringSchema,
-        reason: nonEmptyStringSchema,
-      },
-      required: ["action", "question", "reason"],
-    },
-    {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        action: {
-          const: "delegate",
+        {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            action: {
+              const: "delegate",
+            },
+            response: nonEmptyStringSchema,
+            taskBrief: taskBriefJsonSchema,
+          },
+          required: ["action", "response", "taskBrief"],
         },
-        response: nonEmptyStringSchema,
-        taskBrief: taskBriefJsonSchema,
-      },
-      required: ["action", "response", "taskBrief"],
+      ],
     },
-  ],
+  },
+  required: ["decision"],
 } as const;
 
 const verificationResultJsonSchema = {
@@ -191,40 +208,47 @@ const commonWorkerResultRequired = [
 ] as const;
 
 export const WorkerResultJsonSchema = {
-  oneOf: [
-    {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        status: {
-          const: "completed",
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    result: {
+      anyOf: [
+        {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            status: {
+              const: "completed",
+            },
+            ...commonWorkerResultJsonProperties,
+          },
+          required: commonWorkerResultRequired,
         },
-        ...commonWorkerResultJsonProperties,
-      },
-      required: commonWorkerResultRequired,
-    },
-    {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        status: {
-          const: "failed",
+        {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            status: {
+              const: "failed",
+            },
+            ...commonWorkerResultJsonProperties,
+          },
+          required: commonWorkerResultRequired,
         },
-        ...commonWorkerResultJsonProperties,
-      },
-      required: commonWorkerResultRequired,
-    },
-    {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        status: {
-          const: "needs_input",
+        {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            status: {
+              const: "needs_input",
+            },
+            ...commonWorkerResultJsonProperties,
+            question: nonEmptyStringSchema,
+          },
+          required: [...commonWorkerResultRequired, "question"],
         },
-        ...commonWorkerResultJsonProperties,
-        question: nonEmptyStringSchema,
-      },
-      required: [...commonWorkerResultRequired, "question"],
+      ],
     },
-  ],
+  },
+  required: ["result"],
 } as const;

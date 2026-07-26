@@ -157,6 +157,8 @@ git commit -m "chore: bootstrap TypeScript CLI project"
 **Files:**
 - Create: `src/protocol.ts`
 - Create: `tests/protocol.test.ts`
+- Modify: `package.json`
+- Modify: `package-lock.json`
 
 **Step 1: Write failing protocol tests**
 
@@ -225,6 +227,17 @@ describe("WorkerResultSchema", () => {
 });
 ```
 
+Also add wire-schema regression and parity coverage:
+
+- Codex output schemas use a strict root object envelope with exactly one
+  required property: `decision` or `result`;
+- discriminated variants live under that property in `anyOf` (never root
+  `oneOf`/`anyOf`, and no `oneOf` anywhere);
+- every object has `additionalProperties: false`, and schemas contain no
+  external `$ref`;
+- Ajv compiles both schemas and validates a shared valid/invalid fixture corpus
+  with the same outcome as strict Zod envelope schemas.
+
 **Step 2: Run the test to verify it fails**
 
 Run:
@@ -246,13 +259,22 @@ Implement:
 - `WorkerResultSchema` as a discriminated union so `needs_input` requires
   `question`;
 - exported inferred TypeScript types;
-- exported JSON Schema-compatible plain objects for the Codex
-  `--output-schema` files. Keep these schema objects self-contained and set
+- strict Zod envelope schemas for `{ decision: Decision }` and
+  `{ result: WorkerResult }`;
+- exported Codex-compatible JSON Schema plain objects with a root object
+  envelope and nested `anyOf` variants. Keep these schema objects
+  self-contained, avoid `oneOf` and external `$ref`, and set
   `additionalProperties: false` on every object.
 
 Do not add protocol fields beyond the approved design.
 
-**Step 4: Run tests and typecheck**
+**Step 4: Add Ajv parity validation**
+
+Install the verified current stable Ajv release as a development dependency.
+Compile both wire schemas and assert that valid and invalid fixtures have the
+same result under Ajv and their corresponding Zod envelope schema.
+
+**Step 5: Run tests and typecheck**
 
 Run:
 
@@ -263,10 +285,11 @@ npm run typecheck
 
 Expected: PASS and exit `0`.
 
-**Step 5: Commit**
+**Step 6: Commit**
 
 ```bash
-git add src/protocol.ts tests/protocol.test.ts
+git add package.json package-lock.json src/protocol.ts tests/protocol.test.ts \
+  docs/plans/2026-07-26-kira-mvp-implementation.md
 git commit -m "feat: define Kira agent protocols"
 ```
 

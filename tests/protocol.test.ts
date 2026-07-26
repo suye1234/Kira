@@ -1,8 +1,11 @@
+import { Ajv } from "ajv";
 import { describe, expect, it } from "vitest";
 import {
+  DecisionEnvelopeSchema,
   DecisionJsonSchema,
   DecisionSchema,
   TaskBriefSchema,
+  WorkerResultEnvelopeSchema,
   WorkerResultJsonSchema,
   WorkerResultSchema,
 } from "../src/protocol.js";
@@ -30,6 +33,24 @@ const commonWorkerResult = {
   risks: [],
 };
 
+interface VariantJsonSchema {
+  properties: {
+    action?: { const: string };
+    status?: { const: string };
+  };
+  required: readonly string[];
+}
+
+interface EnvelopeJsonSchema<Property extends string> {
+  type: string;
+  required: readonly string[];
+  properties: {
+    [Key in Property]: {
+      anyOf: readonly VariantJsonSchema[];
+    };
+  };
+}
+
 function expectObjectsToBeStrict(schema: unknown): void {
   if (Array.isArray(schema)) {
     for (const item of schema) {
@@ -49,6 +70,25 @@ function expectObjectsToBeStrict(schema: unknown): void {
 
   for (const value of Object.values(object)) {
     expectObjectsToBeStrict(value);
+  }
+}
+
+function expectKeywordAbsent(schema: unknown, keyword: string): void {
+  if (Array.isArray(schema)) {
+    for (const item of schema) {
+      expectKeywordAbsent(item, keyword);
+    }
+    return;
+  }
+
+  if (schema === null || typeof schema !== "object") {
+    return;
+  }
+
+  const object = schema as Record<string, unknown>;
+  expect(object).not.toHaveProperty(keyword);
+  for (const value of Object.values(object)) {
+    expectKeywordAbsent(value, keyword);
   }
 }
 
@@ -180,31 +220,257 @@ describe("WorkerResultSchema", () => {
 });
 
 describe("Codex JSON schemas", () => {
-  it("exports a self-contained strict schema with all decision variants", () => {
-    expect(JSON.stringify(DecisionJsonSchema)).not.toContain('"$ref"');
-    expect(DecisionJsonSchema.oneOf).toHaveLength(3);
+  it("envelopes decision variants under one required root property", () => {
+    const schema =
+      DecisionJsonSchema as unknown as EnvelopeJsonSchema<"decision">;
+
+    expect(schema.type).toBe("object");
+    expect(schema.required).toEqual(["decision"]);
+    expect(Object.keys(schema.properties)).toEqual(["decision"]);
+    expect(schema.properties.decision.anyOf).toHaveLength(3);
     expect(
-      DecisionJsonSchema.oneOf.map(
-        (variant) => variant.properties.action.const,
+      schema.properties.decision.anyOf.map(
+        (variant) => variant.properties.action?.const,
       ),
     ).toEqual(["respond", "ask_user", "delegate"]);
     expectObjectsToBeStrict(DecisionJsonSchema);
+    expectKeywordAbsent(DecisionJsonSchema, "oneOf");
+    expectKeywordAbsent(DecisionJsonSchema, "$ref");
   });
 
-  it("exports a self-contained strict schema with all worker requirements", () => {
-    expect(JSON.stringify(WorkerResultJsonSchema)).not.toContain('"$ref"');
-    expect(WorkerResultJsonSchema.oneOf).toHaveLength(3);
+  it("envelopes worker variants under one required root property", () => {
+    const schema =
+      WorkerResultJsonSchema as unknown as EnvelopeJsonSchema<"result">;
+
+    expect(schema.type).toBe("object");
+    expect(schema.required).toEqual(["result"]);
+    expect(Object.keys(schema.properties)).toEqual(["result"]);
+    expect(schema.properties.result.anyOf).toHaveLength(3);
     expect(
-      WorkerResultJsonSchema.oneOf.map(
-        (variant) => variant.properties.status.const,
+      schema.properties.result.anyOf.map(
+        (variant) => variant.properties.status?.const,
       ),
     ).toEqual(["completed", "failed", "needs_input"]);
     expect(
-      WorkerResultJsonSchema.oneOf[2]?.required,
+      schema.properties.result.anyOf[2]?.required,
     ).toContain("question");
     expect(
-      WorkerResultJsonSchema.oneOf[0]?.required,
+      schema.properties.result.anyOf[0]?.required,
     ).not.toContain("question");
     expectObjectsToBeStrict(WorkerResultJsonSchema);
+    expectKeywordAbsent(WorkerResultJsonSchema, "oneOf");
+    expectKeywordAbsent(WorkerResultJsonSchema, "$ref");
   });
+});
+
+describe("Zod and JSON Schema parity", () => {
+  const ajv = new Ajv({ allErrors: true });
+  const validateDecision = ajv.compile(DecisionJsonSchema);
+  const validateWorkerResult = ajv.compile(WorkerResultJsonSchema);
+
+  const validDecisionEnvelopes: unknown[] = [
+    {
+      decision: {
+        action: "respond",
+        response: "Hello",
+      },
+    },
+    {
+      decision: {
+        action: "ask_user",
+        question: "Which output format should I use?",
+        reason: "The requirement is ambiguous.",
+      },
+    },
+    {
+      decision: {
+        action: "delegate",
+        response: "I will delegate this bounded change.",
+        taskBrief,
+      },
+    },
+  ];
+
+  const invalidDecisionEnvelopes: unknown[] = [
+    {},
+    {
+      decision: {
+        action: "respond",
+      },
+    },
+    {
+      decision: {
+        action: "respond",
+        response: "",
+      },
+    },
+    {
+      decision: {
+        action: "ask_user",
+        question: "Which output format should I use?",
+        reason: "",
+      },
+    },
+    {
+      decision: {
+        action: "respond",
+        response: "Hello",
+        extra: true,
+      },
+    },
+    {
+      decision: {
+        action: "delegate",
+        response: "Delegate",
+        taskBrief: {
+          ...taskBrief,
+          title: "",
+        },
+      },
+    },
+    {
+      decision: {
+        action: "delegate",
+        response: "Delegate",
+        taskBrief: {
+          ...taskBrief,
+          goal: "",
+        },
+      },
+    },
+    {
+      decision: {
+        action: "delegate",
+        response: "Delegate",
+        taskBrief: {
+          ...taskBrief,
+          acceptanceCriteria: [],
+        },
+      },
+    },
+    {
+      decision: {
+        action: "delegate",
+        response: "Delegate",
+        taskBrief: {
+          ...taskBrief,
+          extra: true,
+        },
+      },
+    },
+    {
+      decision: {
+        action: "respond",
+        response: "Hello",
+      },
+      extra: true,
+    },
+  ];
+
+  const validWorkerResultEnvelopes: unknown[] = [
+    {
+      result: {
+        status: "completed",
+        ...commonWorkerResult,
+      },
+    },
+    {
+      result: {
+        status: "failed",
+        ...commonWorkerResult,
+      },
+    },
+    {
+      result: {
+        status: "needs_input",
+        ...commonWorkerResult,
+        question: "Which database should I target?",
+      },
+    },
+  ];
+
+  const invalidWorkerResultEnvelopes: unknown[] = [
+    {},
+    {
+      result: {
+        status: "completed",
+      },
+    },
+    {
+      result: {
+        status: "completed",
+        ...commonWorkerResult,
+        extra: true,
+      },
+    },
+    {
+      result: {
+        status: "completed",
+        ...commonWorkerResult,
+        verification: [
+          {
+            ...commonWorkerResult.verification[0],
+            extra: true,
+          },
+        ],
+      },
+    },
+    {
+      result: {
+        status: "needs_input",
+        ...commonWorkerResult,
+      },
+    },
+    {
+      result: {
+        status: "needs_input",
+        ...commonWorkerResult,
+        question: "",
+      },
+    },
+    {
+      result: {
+        status: "completed",
+        ...commonWorkerResult,
+      },
+      extra: true,
+    },
+  ];
+
+  it("compiles both wire schemas in Ajv", () => {
+    expect(validateDecision.schema).toBe(DecisionJsonSchema);
+    expect(validateWorkerResult.schema).toBe(WorkerResultJsonSchema);
+  });
+
+  it.each(validDecisionEnvelopes)(
+    "accepts a valid decision fixture in both validators",
+    (fixture) => {
+      expect(DecisionEnvelopeSchema.safeParse(fixture).success).toBe(true);
+      expect(validateDecision(fixture)).toBe(true);
+    },
+  );
+
+  it.each(invalidDecisionEnvelopes)(
+    "rejects an invalid decision fixture in both validators",
+    (fixture) => {
+      expect(DecisionEnvelopeSchema.safeParse(fixture).success).toBe(false);
+      expect(validateDecision(fixture)).toBe(false);
+    },
+  );
+
+  it.each(validWorkerResultEnvelopes)(
+    "accepts a valid worker result fixture in both validators",
+    (fixture) => {
+      expect(WorkerResultEnvelopeSchema.safeParse(fixture).success).toBe(true);
+      expect(validateWorkerResult(fixture)).toBe(true);
+    },
+  );
+
+  it.each(invalidWorkerResultEnvelopes)(
+    "rejects an invalid worker result fixture in both validators",
+    (fixture) => {
+      expect(WorkerResultEnvelopeSchema.safeParse(fixture).success).toBe(false);
+      expect(validateWorkerResult(fixture)).toBe(false);
+    },
+  );
 });
