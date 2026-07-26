@@ -1,0 +1,6 @@
+.worktrees/
+.kira/
+node_modules/
+dist/
+coverage/
+
