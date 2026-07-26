@@ -1,4 +1,5 @@
 import {
+  mkdir,
   mkdtemp,
   readFile,
   readdir,
@@ -84,6 +85,23 @@ describe("SessionStore", () => {
     expect(
       await readFile(join(projectRoot, ".kira", "current-session"), "utf8"),
     ).toBe(`${session.id}\n`);
+  });
+
+  it("reports the current pointer when creating it fails", async () => {
+    const projectRoot = await makeProjectRoot();
+    const store = new SessionStore(projectRoot);
+    const currentSessionPath = join(
+      projectRoot,
+      ".kira",
+      "current-session",
+    );
+    await mkdir(currentSessionPath, { recursive: true });
+
+    await expect(store.create(projectRoot)).rejects.toMatchObject({
+      name: "SessionStoreError",
+      operation: "write current session",
+      path: currentSessionPath,
+    });
   });
 
   it("saves and loads optional state and appended turns without mutating input", async () => {
@@ -175,6 +193,34 @@ describe("SessionStore", () => {
     }
   });
 
+  it("rejects a session whose embedded identity differs from its path", async () => {
+    const projectRoot = await makeProjectRoot();
+    const store = new SessionStore(projectRoot);
+    const session = await store.create(projectRoot);
+    const otherId = randomUUID();
+    const sessionPath = join(
+      projectRoot,
+      ".kira",
+      "sessions",
+      session.id,
+      "session.json",
+    );
+    await writeFile(
+      sessionPath,
+      `${JSON.stringify({ ...session, id: otherId }, undefined, 2)}\n`,
+      "utf8",
+    );
+
+    await expect(store.load(session.id)).rejects.toMatchObject({
+      name: "SessionStoreError",
+      operation: "load session",
+      path: sessionPath,
+      cause: expect.objectContaining({
+        message: expect.stringContaining("does not match"),
+      }),
+    });
+  });
+
   it("wraps missing sessions and missing current pointers", async () => {
     const projectRoot = await makeProjectRoot();
     const store = new SessionStore(projectRoot);
@@ -186,6 +232,28 @@ describe("SessionStore", () => {
     await expect(store.loadCurrent()).rejects.toMatchObject({
       name: "SessionStoreError",
       operation: "load current session",
+    });
+  });
+
+  it("preserves current-pointer context around an invalid session ID", async () => {
+    const projectRoot = await makeProjectRoot();
+    const store = new SessionStore(projectRoot);
+    const currentSessionPath = join(
+      projectRoot,
+      ".kira",
+      "current-session",
+    );
+    await mkdir(join(projectRoot, ".kira"), { recursive: true });
+    await writeFile(currentSessionPath, "../outside\n", "utf8");
+
+    await expect(store.loadCurrent()).rejects.toMatchObject({
+      name: "SessionStoreError",
+      operation: "load current session",
+      path: currentSessionPath,
+      cause: expect.objectContaining({
+        name: "SessionStoreError",
+        operation: "validate session id",
+      }),
     });
   });
 

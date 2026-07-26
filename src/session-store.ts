@@ -121,10 +121,19 @@ export class SessionStore {
         sessionPath,
         `${JSON.stringify(session, undefined, 2)}\n`,
       );
+    } catch (error) {
+      throw this.wrap("create session", sessionPath, error);
+    }
+
+    try {
       await atomicWrite(this.currentSessionPath, `${id}\n`);
       return session;
     } catch (error) {
-      throw this.wrap("create session", sessionPath, error);
+      throw this.wrap(
+        "write current session",
+        this.currentSessionPath,
+        error,
+      );
     }
   }
 
@@ -135,6 +144,11 @@ export class SessionStore {
     try {
       const contents = await readFile(path, "utf8");
       const parsed = KiraSessionSchema.parse(JSON.parse(contents));
+      if (parsed.id !== id) {
+        throw new Error(
+          `Persisted session ID "${parsed.id}" does not match requested ID "${id}"`,
+        );
+      }
       return {
         id: parsed.id,
         cwd: parsed.cwd,
@@ -232,10 +246,6 @@ export class SessionStore {
     cause: unknown,
     sessionId?: string,
   ): SessionStoreError {
-    if (cause instanceof SessionStoreError) {
-      return cause;
-    }
-
     const sessionContext =
       sessionId === undefined ? "" : ` for session "${sessionId}"`;
     return new SessionStoreError(
