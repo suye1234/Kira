@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import {
+  access,
   mkdtemp,
   mkdir,
   readFile,
@@ -7,7 +8,8 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -64,6 +66,19 @@ async function makeTemporaryRoot(prefix = "kira-workspace-"): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), prefix));
   temporaryRoots.push(root);
   return root;
+}
+
+async function waitForFile(path: string, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      await access(path);
+      return;
+    } catch {
+      await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+    }
+  }
+  throw new Error(`Timed out waiting for readiness file: ${path}`);
 }
 
 async function git(cwd: string, args: string[]): Promise<string> {
@@ -536,21 +551,28 @@ describe("NodeCommandRunner", () => {
     "escalates when a timed-out child ignores SIGTERM",
     async () => {
       const cwd = await makeTemporaryRoot();
-      const runner = new NodeCommandRunner({ killGraceMs: 25 });
+      const ready = join(cwd, "term-handler-ready");
+      const runner = new NodeCommandRunner({ killGraceMs: 50 });
       const startedAt = Date.now();
 
-      const result = await runner.run(
+      const run = runner.run(
         process.execPath,
         [
           "-e",
-          "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)",
+          "const fs=require('node:fs');" +
+            "process.on('SIGTERM', () => {});" +
+            "fs.writeFileSync(process.argv[1], 'ready');" +
+            "setInterval(() => {}, 1000)",
+          ready,
         ],
-        { cwd, timeoutMs: 200 },
+        { cwd, timeoutMs: 1_000 },
       );
+      await waitForFile(ready, 700);
+      const result = await run;
 
       expect(result.timedOut).toBe(true);
       expect(result.signal).toBe("SIGKILL");
-      expect(Date.now() - startedAt).toBeLessThan(1_000);
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
     },
   );
 
@@ -559,7 +581,7 @@ describe("NodeCommandRunner", () => {
     async () => {
       const cwd = await makeTemporaryRoot();
       const heartbeat = join(cwd, "grandchild-heartbeat");
-      const runner = new NodeCommandRunner({ killGraceMs: 25 });
+      const runner = new NodeCommandRunner({ killGraceMs: 50 });
       const grandchildCode =
         "const fs=require('node:fs'); const path=process.argv[1];" +
         "fs.writeFileSync(path, 'x');" +
@@ -572,20 +594,85 @@ describe("NodeCommandRunner", () => {
         "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);";
       const startedAt = Date.now();
 
-      const result = await runner.run(
+      const run = runner.run(
         process.execPath,
         ["-e", parentCode, grandchildCode, heartbeat],
-        { cwd, timeoutMs: 400 },
+        { cwd, timeoutMs: 1_000 },
       );
+      await waitForFile(heartbeat, 700);
+      const result = await run;
       const settledAfterMs = Date.now() - startedAt;
       const heartbeatAtSettle = await readFile(heartbeat, "utf8");
       await new Promise((resolve) => setTimeout(resolve, 100));
 
       expect(result.timedOut).toBe(true);
-      expect(settledAfterMs).toBeLessThan(1_000);
+      expect(settledAfterMs).toBeLessThan(2_000);
       expect(await readFile(heartbeat, "utf8")).toBe(heartbeatAtSettle);
     },
     5_000,
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "keeps escalation alive after the direct parent closes its pipes",
+    async () => {
+      const cwd = await makeTemporaryRoot();
+      const ready = join(cwd, "detached-ready");
+      const heartbeat = join(cwd, "detached-heartbeat");
+      const processModuleUrl = pathToFileURL(
+        resolve("src/process.ts"),
+      ).href;
+      const grandchildCode =
+        "const fs=require('node:fs');" +
+        "const ready=process.argv[1], heartbeat=process.argv[2];" +
+        "process.on('SIGTERM', () => {});" +
+        "fs.writeFileSync(heartbeat, 'x'); fs.writeFileSync(ready, 'ready');" +
+        "const beat=setInterval(() => fs.appendFileSync(heartbeat, 'x'), 20);" +
+        "setTimeout(() => { clearInterval(beat); process.exit(0); }, 2500);";
+      const parentCode =
+        "const {spawn}=require('node:child_process');" +
+        `spawn(process.execPath, ['-e', ${JSON.stringify(
+          grandchildCode,
+        )}, process.argv[1], process.argv[2]], {stdio:'ignore'});` +
+        "setInterval(() => {}, 1000);";
+      const harnessCode =
+        `import {NodeCommandRunner} from ${JSON.stringify(
+          processModuleUrl,
+        )};` +
+        "const fs=await import('node:fs/promises');" +
+        "const [cwd,ready,heartbeat,parentCode]=process.argv.slice(1);" +
+        "const runner=new NodeCommandRunner({killGraceMs:400});" +
+        "const run=runner.run(process.execPath,['-e',parentCode,ready,heartbeat]," +
+        "{cwd,timeoutMs:800});" +
+        "const deadline=Date.now()+700;" +
+        "while(Date.now()<deadline){" +
+        "try{await fs.access(ready);break}catch{await new Promise(r=>setTimeout(r,10))}}" +
+        "await fs.access(ready); process.stdout.write('READY\\n');" +
+        "const result=await run;" +
+        "process.stdout.write(`DONE ${result.timedOut}\\n`);";
+
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        [
+          "--import",
+          "tsx",
+          "--input-type=module",
+          "-e",
+          harnessCode,
+          cwd,
+          ready,
+          heartbeat,
+          parentCode,
+        ],
+        { cwd: resolve("."), encoding: "utf8", timeout: 4_000 },
+      );
+      const heartbeatAtSettle = await readFile(heartbeat, "utf8");
+      await new Promise((resolveWait) => setTimeout(resolveWait, 150));
+
+      expect(stdout).toContain("READY\n");
+      expect(stdout).toContain("DONE true\n");
+      expect(await readFile(heartbeat, "utf8")).toBe(heartbeatAtSettle);
+    },
+    6_000,
   );
 
   it("bounds captured output and reports truncation", async () => {

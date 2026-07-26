@@ -203,9 +203,16 @@ export class NodeCommandRunner implements CommandRunner {
       const onStderr = (chunk: Buffer): void => {
         stderr.append(chunk);
       };
-      const onStdinError = (): void => {
-        // A child may exit before consuming all input. Its exit result remains
-        // the authoritative outcome, so EPIPE must not become an uncaught error.
+      const onStdinError = (error: Error & { code?: string }): void => {
+        if (
+          error.code === "EPIPE" ||
+          error.code === "ERR_STREAM_DESTROYED"
+        ) {
+          // The child exited before consuming all input. Its process result is
+          // authoritative for these expected early-close conditions.
+          return;
+        }
+        onError(error);
       };
 
       const cleanup = (): void => {
@@ -244,6 +251,9 @@ export class NodeCommandRunner implements CommandRunner {
       const onError = (error: Error): void => {
         if (settled) return;
         settled = true;
+        child.stdin.destroy();
+        child.stdout.destroy();
+        child.stderr.destroy();
         cleanup();
         reject(
           new CommandExecutionError(
@@ -290,11 +300,8 @@ export class NodeCommandRunner implements CommandRunner {
             forcedSettleTimeout = setTimeout(() => {
               finish(child.exitCode, child.signalCode);
             }, Math.max(this.killGraceMs, 250));
-            forcedSettleTimeout.unref();
           }, this.killGraceMs);
-          forceKillTimeout.unref();
         }, options.timeoutMs);
-        timeout.unref();
       }
     });
   }
