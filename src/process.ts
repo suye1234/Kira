@@ -51,6 +51,11 @@ export class CommandExecutionError extends Error {
 }
 
 export interface NodeCommandRunnerOptions {
+  /**
+   * Maximum bytes retained independently from stdout and stderr. If the cap
+   * cuts a UTF-8 sequence, the incomplete suffix is omitted, so returned text
+   * remains valid UTF-8 and its encoded size never exceeds this value.
+   */
   maxOutputBytes?: number;
   killGraceMs?: number;
 }
@@ -59,6 +64,35 @@ interface BoundedCapture {
   append(chunk: Buffer): void;
   text(): string;
   readonly truncated: boolean;
+}
+
+function trimIncompleteUtf8Suffix(buffer: Buffer): Buffer {
+  if (buffer.length === 0) return buffer;
+
+  let sequenceStart = buffer.length - 1;
+  while (
+    sequenceStart >= 0 &&
+    ((buffer[sequenceStart] ?? 0) & 0xc0) === 0x80
+  ) {
+    sequenceStart -= 1;
+  }
+  if (sequenceStart < 0) return buffer.subarray(0, 0);
+
+  const leadingByte = buffer[sequenceStart] ?? 0;
+  const expectedBytes =
+    (leadingByte & 0x80) === 0
+      ? 1
+      : (leadingByte & 0xe0) === 0xc0
+        ? 2
+        : (leadingByte & 0xf0) === 0xe0
+          ? 3
+          : (leadingByte & 0xf8) === 0xf0
+            ? 4
+            : 1;
+
+  return buffer.length - sequenceStart < expectedBytes
+    ? buffer.subarray(0, sequenceStart)
+    : buffer;
 }
 
 function boundedCapture(maxBytes: number): BoundedCapture {
@@ -85,7 +119,10 @@ function boundedCapture(maxBytes: number): BoundedCapture {
       truncated = true;
     },
     text(): string {
-      return Buffer.concat(chunks, capturedBytes).toString("utf8");
+      const buffer = Buffer.concat(chunks, capturedBytes);
+      return (truncated ? trimIncompleteUtf8Suffix(buffer) : buffer).toString(
+        "utf8",
+      );
     },
     get truncated(): boolean {
       return truncated;
@@ -104,19 +141,21 @@ export class NodeCommandRunner implements CommandRunner {
     this.maxOutputBytes = options.maxOutputBytes ?? DefaultMaxOutputBytes;
     this.killGraceMs = options.killGraceMs ?? DefaultKillGraceMs;
 
-    if (!Number.isSafeInteger(this.maxOutputBytes) || this.maxOutputBytes < 0) {
-      throw new RangeError("maxOutputBytes must be a non-negative integer");
+    if (!Number.isSafeInteger(this.maxOutputBytes) || this.maxOutputBytes <= 0) {
+      throw new RangeError("maxOutputBytes must be a positive integer");
     }
     if (!Number.isSafeInteger(this.killGraceMs) || this.killGraceMs < 0) {
       throw new RangeError("killGraceMs must be a non-negative integer");
     }
   }
 
-  run(
+  async run(
     command: string,
     args: string[],
     options: CommandOptions,
   ): Promise<CommandResult> {
+    this.validateRunInputs(command, args, options);
+
     return new Promise((resolve, reject) => {
       const startedAt = Date.now();
       const stdout = boundedCapture(this.maxOutputBytes);
@@ -124,13 +163,23 @@ export class NodeCommandRunner implements CommandRunner {
       let timedOut = false;
       let timeout: NodeJS.Timeout | undefined;
       let forceKillTimeout: NodeJS.Timeout | undefined;
+      let forcedSettleTimeout: NodeJS.Timeout | undefined;
       let settled = false;
+      let forceKillSent = false;
+      let pendingClose:
+        | { exitCode: number | null; signal: NodeJS.Signals | null }
+        | undefined;
 
       const child = spawn(command, args, {
         cwd: options.cwd,
-        ...(options.env === undefined ? {} : { env: options.env }),
+        env:
+          options.env === undefined
+            ? process.env
+            : { ...process.env, ...options.env },
+        detached: process.platform !== "win32",
         shell: false,
         stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
       });
 
       const clearTimers = (): void => {
@@ -142,34 +191,42 @@ export class NodeCommandRunner implements CommandRunner {
           clearTimeout(forceKillTimeout);
           forceKillTimeout = undefined;
         }
+        if (forcedSettleTimeout !== undefined) {
+          clearTimeout(forcedSettleTimeout);
+          forcedSettleTimeout = undefined;
+        }
       };
 
-      child.stdout.on("data", (chunk: Buffer) => {
+      const onStdout = (chunk: Buffer): void => {
         stdout.append(chunk);
-      });
-      child.stderr.on("data", (chunk: Buffer) => {
+      };
+      const onStderr = (chunk: Buffer): void => {
         stderr.append(chunk);
-      });
+      };
+      const onStdinError = (): void => {
+        // A child may exit before consuming all input. Its exit result remains
+        // the authoritative outcome, so EPIPE must not become an uncaught error.
+      };
 
-      child.once("error", (error) => {
+      const cleanup = (): void => {
+        clearTimers();
+        child.stdout.removeListener("data", onStdout);
+        child.stderr.removeListener("data", onStderr);
+        child.stdin.removeListener("error", onStdinError);
+        child.removeListener("error", onError);
+        child.removeListener("close", onClose);
+      };
+
+      const finish = (
+        exitCode: number | null,
+        signal: NodeJS.Signals | null,
+      ): void => {
         if (settled) return;
         settled = true;
-        clearTimers();
-        reject(
-          new CommandExecutionError(
-            `Could not execute "${command}"`,
-            command,
-            args,
-            options.cwd,
-            error,
-          ),
-        );
-      });
-
-      child.once("close", (exitCode, signal) => {
-        if (settled) return;
-        settled = true;
-        clearTimers();
+        cleanup();
+        child.stdin.destroy();
+        child.stdout.destroy();
+        child.stderr.destroy();
         resolve({
           command,
           args: [...args],
@@ -182,36 +239,136 @@ export class NodeCommandRunner implements CommandRunner {
           timedOut,
           durationMs: Date.now() - startedAt,
         });
-      });
+      };
 
-      child.stdin.on("error", () => {
-        // A child may exit before consuming all input. Its exit result remains
-        // the authoritative outcome, so EPIPE must not become an uncaught error.
-      });
+      const onError = (error: Error): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(
+          new CommandExecutionError(
+            `Could not execute "${command}"`,
+            command,
+            args,
+            options.cwd,
+            error,
+          ),
+        );
+      };
+
+      const onClose = (
+        exitCode: number | null,
+        signal: NodeJS.Signals | null,
+      ): void => {
+        if (timedOut && !forceKillSent) {
+          pendingClose = { exitCode, signal };
+          return;
+        }
+        finish(exitCode, signal);
+      };
+
+      child.stdout.on("data", onStdout);
+      child.stderr.on("data", onStderr);
+      child.stdin.on("error", onStdinError);
+      child.once("error", onError);
+      child.once("close", onClose);
       child.stdin.end(options.stdin);
 
       if (options.timeoutMs !== undefined) {
-        if (
-          !Number.isFinite(options.timeoutMs) ||
-          options.timeoutMs < 0
-        ) {
-          child.kill("SIGTERM");
-          reject(new RangeError("timeoutMs must be a non-negative number"));
-          return;
-        }
-
         timeout = setTimeout(() => {
           timedOut = true;
-          child.kill("SIGTERM");
+          this.terminateProcessTree(child.pid, false);
           forceKillTimeout = setTimeout(() => {
-            if (child.exitCode === null && child.signalCode === null) {
-              child.kill("SIGKILL");
+            forceKillSent = true;
+            this.terminateProcessTree(child.pid, true);
+
+            if (pendingClose !== undefined) {
+              finish(pendingClose.exitCode, pendingClose.signal);
+              return;
             }
+
+            forcedSettleTimeout = setTimeout(() => {
+              finish(child.exitCode, child.signalCode);
+            }, Math.max(this.killGraceMs, 250));
+            forcedSettleTimeout.unref();
           }, this.killGraceMs);
           forceKillTimeout.unref();
         }, options.timeoutMs);
         timeout.unref();
       }
     });
+  }
+
+  private terminateProcessTree(
+    pid: number | undefined,
+    force: boolean,
+  ): void {
+    if (pid === undefined) return;
+
+    if (process.platform === "win32") {
+      const killer = spawn(
+        "taskkill",
+        ["/PID", String(pid), "/T", ...(force ? ["/F"] : [])],
+        {
+          shell: false,
+          stdio: "ignore",
+          windowsHide: true,
+        },
+      );
+      killer.once("error", () => {
+        // A failed graceful attempt is retried with /F. If the forced attempt
+        // also fails, the final settle guard still bounds the caller.
+      });
+      return;
+    }
+
+    try {
+      process.kill(-pid, force ? "SIGKILL" : "SIGTERM");
+    } catch (error) {
+      if (
+        !(error instanceof Error) ||
+        !("code" in error) ||
+        error.code !== "ESRCH"
+      ) {
+        try {
+          process.kill(pid, force ? "SIGKILL" : "SIGTERM");
+        } catch {
+          // The process may have exited between the group and direct signals.
+        }
+      }
+    }
+  }
+
+  private validateRunInputs(
+    command: string,
+    args: string[],
+    options: CommandOptions,
+  ): void {
+    if (typeof command !== "string" || command.length === 0) {
+      throw new TypeError("command must be a non-empty string");
+    }
+    if (command.includes("\0")) {
+      throw new TypeError("command must not contain NUL bytes");
+    }
+    if (
+      !Array.isArray(args) ||
+      args.some(
+        (arg) => typeof arg !== "string" || arg.includes("\0"),
+      )
+    ) {
+      throw new TypeError("args must contain only strings without NUL bytes");
+    }
+    if (typeof options.cwd !== "string" || options.cwd.length === 0) {
+      throw new TypeError("cwd must be a non-empty string");
+    }
+    if (options.cwd.includes("\0")) {
+      throw new TypeError("cwd must not contain NUL bytes");
+    }
+    if (
+      options.timeoutMs !== undefined &&
+      (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0)
+    ) {
+      throw new RangeError("timeoutMs must be a positive finite number");
+    }
   }
 }

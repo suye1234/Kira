@@ -11,8 +11,10 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  CommandExecutionError,
   NodeCommandRunner,
   type CommandResult,
+  type CommandRunner,
 } from "../src/process.js";
 import {
   WorkspaceInspectionError,
@@ -21,6 +23,42 @@ import {
 
 const execFileAsync = promisify(execFile);
 const temporaryRoots: string[] = [];
+
+function commandResult(
+  overrides: Partial<CommandResult> = {},
+): CommandResult {
+  return {
+    command: "git",
+    args: [],
+    exitCode: 0,
+    signal: null,
+    stdout: "",
+    stderr: "",
+    stdoutTruncated: false,
+    stderrTruncated: false,
+    timedOut: false,
+    durationMs: 1,
+    ...overrides,
+  };
+}
+
+class SequenceCommandRunner implements CommandRunner {
+  readonly calls: Array<{ command: string; args: string[] }> = [];
+  readonly results: CommandResult[];
+
+  constructor(results: CommandResult[]) {
+    this.results = [...results];
+  }
+
+  async run(command: string, args: string[]): Promise<CommandResult> {
+    this.calls.push({ command, args: [...args] });
+    const result = this.results.shift();
+    if (result === undefined) {
+      throw new Error("No fake command result remains");
+    }
+    return result;
+  }
+}
 
 async function makeTemporaryRoot(prefix = "kira-workspace-"): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), prefix));
@@ -255,9 +293,83 @@ describe("WorkspaceInspector", () => {
       name: "WorkspaceInspectionError",
       operation: "diff check",
       cwd,
-      result: expect.objectContaining({ exitCode: 129 }),
+      result: expect.objectContaining({ exitCode: expect.any(Number) }),
       message: expect.stringMatching(/not a git repository/i),
     });
+  });
+
+  it("accepts portable whitespace-finding exit codes and stderr output", async () => {
+    const cwd = await makeTemporaryRoot();
+    const runner = new SequenceCommandRunner([
+      commandResult({ stdout: "true\n" }),
+      commandResult({
+        exitCode: 1,
+        stderr: "tracked.txt:1: trailing whitespace.\n",
+      }),
+      commandResult(),
+    ]);
+
+    const result = await new WorkspaceInspector(cwd, runner).diffCheck();
+
+    expect(result).toMatchObject({
+      passed: false,
+      exitCode: 1,
+      output: "tracked.txt:1: trailing whitespace.\n",
+    });
+    expect(runner.calls.map((call) => call.args)).toEqual([
+      ["rev-parse", "--is-inside-work-tree"],
+      ["diff", "--check"],
+      ["diff", "--cached", "--check"],
+    ]);
+  });
+
+  it("rejects fatal and truncated diff-check command outcomes", async () => {
+    const cwd = await makeTemporaryRoot();
+    const fatalRunner = new SequenceCommandRunner([
+      commandResult({ stdout: "true\n" }),
+      commandResult({ exitCode: 128, stderr: "fatal: bad revision\n" }),
+    ]);
+    const truncatedRunner = new SequenceCommandRunner([
+      commandResult({ stdout: "true\n" }),
+      commandResult({
+        exitCode: 1,
+        stdout: "tracked.txt:1: trailing",
+        stdoutTruncated: true,
+      }),
+    ]);
+
+    await expect(
+      new WorkspaceInspector(cwd, fatalRunner).diffCheck(),
+    ).rejects.toMatchObject({
+      name: "WorkspaceInspectionError",
+      operation: "diff check",
+      result: expect.objectContaining({ exitCode: 128 }),
+      message: expect.stringContaining("fatal: bad revision"),
+    });
+    await expect(
+      new WorkspaceInspector(cwd, truncatedRunner).diffCheck(),
+    ).rejects.toMatchObject({
+      name: "WorkspaceInspectionError",
+      operation: "diff check",
+      result: expect.objectContaining({ stdoutTruncated: true }),
+    });
+  });
+
+  it("requires the read-only repository probe to affirm a work tree", async () => {
+    const cwd = await makeTemporaryRoot();
+    const runner = new SequenceCommandRunner([
+      commandResult({ stdout: "false\n" }),
+    ]);
+
+    await expect(
+      new WorkspaceInspector(cwd, runner).diffCheck(),
+    ).rejects.toMatchObject({
+      name: "WorkspaceInspectionError",
+      operation: "diff check",
+    });
+    expect(runner.calls.map((call) => call.args)).toEqual([
+      ["rev-parse", "--is-inside-work-tree"],
+    ]);
   });
 
   it("wraps non-Git directory failures in WorkspaceInspectionError", async () => {
@@ -312,6 +424,54 @@ describe("WorkspaceInspector", () => {
 });
 
 describe("NodeCommandRunner", () => {
+  it.each([
+    ["zero", 0],
+    ["negative", -1],
+    ["NaN", Number.NaN],
+    ["infinite", Number.POSITIVE_INFINITY],
+  ])(
+    "rejects a %s timeout before starting the child",
+    async (_label, timeoutMs) => {
+      const cwd = await makeTemporaryRoot();
+      const marker = join(cwd, "child-started");
+      const runner = new NodeCommandRunner();
+
+      await expect(
+        runner.run(
+          process.execPath,
+          [
+            "-e",
+            "require('node:fs').writeFileSync(process.argv[1], 'started')",
+            marker,
+          ],
+          { cwd, timeoutMs },
+        ),
+      ).rejects.toBeInstanceOf(RangeError);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await expect(readFile(marker, "utf8")).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    },
+  );
+
+  it("rejects malformed process inputs before spawn", async () => {
+    const cwd = await makeTemporaryRoot();
+    const runner = new NodeCommandRunner();
+
+    await expect(runner.run("", [], { cwd })).rejects.toBeInstanceOf(
+      TypeError,
+    );
+    await expect(
+      runner.run(process.execPath, ["invalid\0argument"], { cwd }),
+    ).rejects.toBeInstanceOf(TypeError);
+    await expect(
+      runner.run(process.execPath, [], { cwd: "invalid\0cwd" }),
+    ).rejects.toBeInstanceOf(TypeError);
+    expect(() => new NodeCommandRunner({ maxOutputBytes: 0 })).toThrow(
+      RangeError,
+    );
+  });
+
   it("passes shell metacharacters literally without invoking a shell", async () => {
     const cwd = await makeTemporaryRoot();
     const marker = join(cwd, "must-not-exist");
@@ -372,6 +532,62 @@ describe("NodeCommandRunner", () => {
     expect(result.signal).toMatch(/^SIG/);
   });
 
+  it.runIf(process.platform !== "win32")(
+    "escalates when a timed-out child ignores SIGTERM",
+    async () => {
+      const cwd = await makeTemporaryRoot();
+      const runner = new NodeCommandRunner({ killGraceMs: 25 });
+      const startedAt = Date.now();
+
+      const result = await runner.run(
+        process.execPath,
+        [
+          "-e",
+          "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)",
+        ],
+        { cwd, timeoutMs: 200 },
+      );
+
+      expect(result.timedOut).toBe(true);
+      expect(result.signal).toBe("SIGKILL");
+      expect(Date.now() - startedAt).toBeLessThan(1_000);
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "terminates descendants that inherit pipes and stops their heartbeat",
+    async () => {
+      const cwd = await makeTemporaryRoot();
+      const heartbeat = join(cwd, "grandchild-heartbeat");
+      const runner = new NodeCommandRunner({ killGraceMs: 25 });
+      const grandchildCode =
+        "const fs=require('node:fs'); const path=process.argv[1];" +
+        "fs.writeFileSync(path, 'x');" +
+        "const beat=setInterval(() => fs.appendFileSync(path, 'x'), 20);" +
+        "setTimeout(() => { clearInterval(beat); process.exit(0); }, 1500);";
+      const parentCode =
+        "const {spawn}=require('node:child_process');" +
+        "spawn(process.execPath, ['-e', process.argv[1], process.argv[2]]," +
+        "{stdio:['ignore','inherit','inherit']});" +
+        "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);";
+      const startedAt = Date.now();
+
+      const result = await runner.run(
+        process.execPath,
+        ["-e", parentCode, grandchildCode, heartbeat],
+        { cwd, timeoutMs: 400 },
+      );
+      const settledAfterMs = Date.now() - startedAt;
+      const heartbeatAtSettle = await readFile(heartbeat, "utf8");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      expect(result.timedOut).toBe(true);
+      expect(settledAfterMs).toBeLessThan(1_000);
+      expect(await readFile(heartbeat, "utf8")).toBe(heartbeatAtSettle);
+    },
+    5_000,
+  );
+
   it("bounds captured output and reports truncation", async () => {
     const cwd = await makeTemporaryRoot();
     const runner = new NodeCommandRunner({ maxOutputBytes: 32 });
@@ -391,19 +607,77 @@ describe("NodeCommandRunner", () => {
     expect(result.stderrTruncated).toBe(true);
   });
 
-  it("accepts an explicit environment without inheriting through a shell", async () => {
+  it("keeps truncated output valid UTF-8 within the public byte cap", async () => {
+    const cwd = await makeTemporaryRoot();
+    const runner = new NodeCommandRunner({ maxOutputBytes: 2 });
+
+    const result = await runner.run(
+      process.execPath,
+      ["-e", "process.stdout.write('€')"],
+      { cwd },
+    );
+
+    expect(Buffer.byteLength(result.stdout, "utf8")).toBeLessThanOrEqual(2);
+    expect(result.stdout).not.toContain("\uFFFD");
+    expect(result.stdoutTruncated).toBe(true);
+  });
+
+  it("merges environment overrides while preserving PATH", async () => {
     const cwd = await makeTemporaryRoot();
     const runner = new NodeCommandRunner();
 
     const result = await runner.run(
       process.execPath,
-      ["-e", "process.stdout.write(process.env.KIRA_TEST_VALUE ?? '')"],
+      [
+        "-e",
+        "process.stdout.write(`${process.env.KIRA_TEST_VALUE ?? ''}|${process.env.PATH ? 'path' : 'missing'}`)",
+      ],
       {
         cwd,
-        env: { ...process.env, KIRA_TEST_VALUE: "available" },
+        env: { KIRA_TEST_VALUE: "available" },
       },
     );
 
-    expect(result.stdout).toBe("available");
+    expect(result.stdout).toBe("available|path");
+  });
+
+  it("wraps spawn failures in CommandExecutionError", async () => {
+    const cwd = await makeTemporaryRoot();
+    const runner = new NodeCommandRunner();
+
+    await expect(
+      runner.run("kira-command-that-does-not-exist", [], { cwd }),
+    ).rejects.toMatchObject({
+      name: "CommandExecutionError",
+      command: "kira-command-that-does-not-exist",
+      args: [],
+      cwd,
+      cause: expect.any(Error),
+    });
+
+    try {
+      await runner.run("kira-command-that-does-not-exist", [], { cwd });
+      expect.fail("Expected the command to reject");
+    } catch (error) {
+      expect(error).toBeInstanceOf(CommandExecutionError);
+    }
+  });
+
+  it("returns the child result when it exits before consuming stdin", async () => {
+    const cwd = await makeTemporaryRoot();
+    const runner = new NodeCommandRunner();
+
+    const result = await runner.run(
+      process.execPath,
+      ["-e", "process.exit(0)"],
+      { cwd, stdin: "x".repeat(2 * 1024 * 1024) },
+    );
+
+    expect(result).toMatchObject({
+      exitCode: 0,
+      timedOut: false,
+      stdout: "",
+      stderr: "",
+    });
   });
 });

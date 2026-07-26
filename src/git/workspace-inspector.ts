@@ -144,20 +144,38 @@ export class WorkspaceInspector {
   }
 
   async diffCheck(): Promise<DiffCheckResult> {
+    const repository = await this.runGit([
+      "rev-parse",
+      "--is-inside-work-tree",
+    ]);
+    if (
+      repository.timedOut ||
+      repository.stdoutTruncated ||
+      repository.stderrTruncated ||
+      repository.exitCode !== 0 ||
+      repository.stdout.trim() !== "true"
+    ) {
+      throw this.failure("diff check", repository);
+    }
+
     const unstaged = await this.runGit(["diff", "--check"]);
-    this.assertDiffCheckResult(unstaged);
+    const unstagedStatus = this.classifyDiffCheckResult(unstaged);
     const staged = await this.runGit(["diff", "--cached", "--check"]);
-    this.assertDiffCheckResult(staged);
+    const stagedStatus = this.classifyDiffCheckResult(staged);
     const results = [unstaged, staged];
     const output = results
       .flatMap((result) => [result.stdout, result.stderr])
       .filter((value) => value.length > 0)
       .join("\n");
-    const passed = results.every((result) => result.exitCode === 0);
+    const passed =
+      unstagedStatus === "clean" && stagedStatus === "clean";
+    const findingExitCode = results.find(
+      (result) => result.exitCode !== 0,
+    )?.exitCode;
 
     return {
       passed,
-      exitCode: passed ? 0 : 2,
+      exitCode: passed ? 0 : (findingExitCode ?? 1),
       output,
       stdoutTruncated: false,
       stderrTruncated: false,
@@ -207,11 +225,14 @@ export class WorkspaceInspector {
     return this.runner.run("git", args, { cwd: this.cwd });
   }
 
-  private assertDiffCheckResult(result: CommandResult): void {
+  private classifyDiffCheckResult(
+    result: CommandResult,
+  ): "clean" | "finding" {
+    const hasFindingOutput =
+      result.stdout.trim().length > 0 || result.stderr.trim().length > 0;
     const isWhitespaceFinding =
-      result.exitCode === 2 &&
-      result.stdout.trim().length > 0 &&
-      result.stderr.trim().length === 0;
+      (result.exitCode === 1 || result.exitCode === 2) &&
+      hasFindingOutput;
 
     if (
       result.timedOut ||
@@ -221,6 +242,8 @@ export class WorkspaceInspector {
     ) {
       throw this.failure("diff check", result);
     }
+
+    return result.exitCode === 0 ? "clean" : "finding";
   }
 
   private failure(
