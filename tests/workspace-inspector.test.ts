@@ -229,6 +229,37 @@ describe("WorkspaceInspector", () => {
     expect(after).toBe(before);
   });
 
+  it("reports trailing whitespace in staged changes", async () => {
+    const cwd = await makeRepository();
+    await writeFile(
+      join(cwd, "tracked.txt"),
+      "staged trailing whitespace   \n",
+      "utf8",
+    );
+    await git(cwd, ["add", "tracked.txt"]);
+
+    const result = await new WorkspaceInspector(cwd).diffCheck();
+
+    expect(result.passed).toBe(false);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.output).toContain("tracked.txt");
+    expect(result.output).toContain("trailing whitespace");
+  });
+
+  it("throws a typed error when diff-check runs outside a Git repository", async () => {
+    const cwd = await makeTemporaryRoot();
+
+    await expect(
+      new WorkspaceInspector(cwd).diffCheck(),
+    ).rejects.toMatchObject({
+      name: "WorkspaceInspectionError",
+      operation: "diff check",
+      cwd,
+      result: expect.objectContaining({ exitCode: 129 }),
+      message: expect.stringMatching(/not a git repository/i),
+    });
+  });
+
   it("wraps non-Git directory failures in WorkspaceInspectionError", async () => {
     const cwd = await makeTemporaryRoot();
     const inspector = new WorkspaceInspector(cwd);

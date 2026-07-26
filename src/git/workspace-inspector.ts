@@ -144,21 +144,23 @@ export class WorkspaceInspector {
   }
 
   async diffCheck(): Promise<DiffCheckResult> {
-    const result = await this.runGit(["diff", "--check"]);
-    if (result.timedOut) {
-      throw this.failure("diff check", result);
-    }
-
-    const output = [result.stdout, result.stderr]
+    const unstaged = await this.runGit(["diff", "--check"]);
+    this.assertDiffCheckResult(unstaged);
+    const staged = await this.runGit(["diff", "--cached", "--check"]);
+    this.assertDiffCheckResult(staged);
+    const results = [unstaged, staged];
+    const output = results
+      .flatMap((result) => [result.stdout, result.stderr])
       .filter((value) => value.length > 0)
-      .join(result.stdout.length > 0 && result.stderr.length > 0 ? "\n" : "");
+      .join("\n");
+    const passed = results.every((result) => result.exitCode === 0);
 
     return {
-      passed: result.exitCode === 0,
-      exitCode: result.exitCode ?? 1,
+      passed,
+      exitCode: passed ? 0 : 2,
       output,
-      stdoutTruncated: result.stdoutTruncated,
-      stderrTruncated: result.stderrTruncated,
+      stdoutTruncated: false,
+      stderrTruncated: false,
     };
   }
 
@@ -203,6 +205,22 @@ export class WorkspaceInspector {
 
   private runGit(args: string[]): Promise<CommandResult> {
     return this.runner.run("git", args, { cwd: this.cwd });
+  }
+
+  private assertDiffCheckResult(result: CommandResult): void {
+    const isWhitespaceFinding =
+      result.exitCode === 2 &&
+      result.stdout.trim().length > 0 &&
+      result.stderr.trim().length === 0;
+
+    if (
+      result.timedOut ||
+      result.stdoutTruncated ||
+      result.stderrTruncated ||
+      (result.exitCode !== 0 && !isWhitespaceFinding)
+    ) {
+      throw this.failure("diff check", result);
+    }
   }
 
   private failure(
