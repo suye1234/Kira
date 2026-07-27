@@ -163,6 +163,47 @@ describe("CodexReasoner", () => {
     });
   });
 
+  it("repairs one malformed decision in the same reasoner thread", async () => {
+    const projectRoot = await makeRoot();
+    const requests: CodexRunRequest[] = [];
+    const responses = [
+      {
+        threadId: "thread-first",
+        finalResponse: '{"decision":{"action":"delegate"}}',
+      },
+      {
+        threadId: "thread-first",
+        finalResponse: JSON.stringify({
+          decision: { action: "respond", response: "Repaired response." },
+        }),
+      },
+    ];
+    const client = {
+      async run(request: CodexRunRequest): Promise<CodexRunResult> {
+        requests.push(request);
+        const response = responses.shift();
+        if (response === undefined) throw new Error("unexpected extra run");
+        return {
+          events: {} as CodexRunResult["events"],
+          stderr: "",
+          exitCode: 0,
+          timedOut: false,
+          ...response,
+        };
+      },
+    };
+    const reasoner = new CodexReasoner({ client, projectRoot });
+
+    await expect(reasoner.decide({ ...runtimeContext, projectPath: projectRoot })).resolves.toEqual({
+      action: "respond",
+      response: "Repaired response.",
+    });
+
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toMatchObject({ resumeThreadId: "thread-first" });
+    expect(requests[1]?.prompt).toContain("previous response did not match");
+  });
+
   it("uses a summary-only schema and advances its thread after a valid summary", async () => {
     const projectRoot = await makeRoot();
     const client = new RecordingCodexClient(

@@ -2,7 +2,11 @@ import type { CodexClient, CodexRunResult } from "./client.js";
 import { z } from "zod";
 import { DecisionEnvelopeSchema, type Decision } from "../protocol.js";
 import type { CompletionContext, Reasoner, RuntimeContext } from "../roles.js";
-import { buildReasonerPrompt, buildSummaryPrompt } from "../prompts/reasoner.js";
+import {
+  buildDecisionRepairPrompt,
+  buildReasonerPrompt,
+  buildSummaryPrompt,
+} from "../prompts/reasoner.js";
 import { ensureCodexSchemas } from "../schemas.js";
 
 export interface CodexReasonerOptions {
@@ -76,19 +80,34 @@ export class CodexReasoner implements Reasoner {
 
   async decide(context: RuntimeContext): Promise<Decision> {
     const schemas = await ensureCodexSchemas(this.projectRoot);
-    const result = await this.client.run({
+    const result = await this.runDecision(buildReasonerPrompt(context), schemas.decision);
+    try {
+      const decision = parseDecision(result);
+      this.currentThreadId = result.threadId;
+      return decision;
+    } catch (error) {
+      if (!(error instanceof CodexRoleError) || error.code !== "invalid_model_output") {
+        throw error;
+      }
+      this.currentThreadId = result.threadId;
+      const repaired = await this.runDecision(buildDecisionRepairPrompt(), schemas.decision);
+      const decision = parseDecision(repaired);
+      this.currentThreadId = repaired.threadId;
+      return decision;
+    }
+  }
+
+  private async runDecision(prompt: string, outputSchemaPath: string): Promise<CodexRunResult> {
+    return this.client.run({
       cwd: this.projectRoot,
-      prompt: buildReasonerPrompt(context),
+      prompt,
       sandbox: "read-only",
-      outputSchemaPath: schemas.decision,
+      outputSchemaPath,
       ...(this.currentThreadId === undefined
         ? {}
         : { resumeThreadId: this.currentThreadId }),
       timeoutMs: this.timeoutMs,
     });
-    const decision = parseDecision(result);
-    this.currentThreadId = result.threadId;
-    return decision;
   }
 
   async summarize(context: CompletionContext): Promise<string> {

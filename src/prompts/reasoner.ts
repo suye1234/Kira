@@ -21,6 +21,14 @@ export function buildReasonerPrompt(context: RuntimeContext): string {
   ].join("\n\n");
 }
 
+export function buildDecisionRepairPrompt(): string {
+  return [
+    KiraIdentity,
+    "Your previous response did not match the required decision schema.",
+    "Repair it now. Return only one JSON object that conforms to the supplied decision schema.",
+  ].join("\n\n");
+}
+
 export function buildSummaryPrompt(context: CompletionContext): string {
   return [
     KiraIdentity,
