@@ -1,12 +1,14 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { Ajv } from "ajv";
 import type { CodexRunRequest, CodexRunResult } from "../src/codex/client.js";
 import { CodexReasoner } from "../src/codex/codex-reasoner.js";
 import { CodexWorker } from "../src/codex/codex-worker.js";
 import type { TaskBrief } from "../src/protocol.js";
 import type { RuntimeContext, WorkerTask } from "../src/roles.js";
+import { ensureCodexSchemas } from "../src/schemas.js";
 
 const roots: string[] = [];
 
@@ -110,6 +112,32 @@ describe("CodexReasoner", () => {
     expect(relative(projectRoot, schemaPath)).not.toMatch(/^\.\.(?:\/|$)/);
     await expect(readFile(schemaPath, "utf8")).resolves.toContain('"decision"');
   });
+
+  it("uses its returned thread ID to resume a later decision", async () => {
+    const projectRoot = await makeRoot();
+    const client = new RecordingCodexClient(
+      JSON.stringify({ decision: { action: "respond", response: "Acknowledged." } }),
+      "thread-returned",
+    );
+    const reasoner = new CodexReasoner({ client, projectRoot });
+
+    await reasoner.decide({ ...runtimeContext, projectPath: projectRoot });
+    await reasoner.decide({ ...runtimeContext, projectPath: projectRoot });
+
+    expect(client.requests[0]?.resumeThreadId).toBeUndefined();
+    expect(client.requests[1]?.resumeThreadId).toBe("thread-returned");
+  });
+
+  it("rejects malformed decision output as a typed role error", async () => {
+    const projectRoot = await makeRoot();
+    const client = new RecordingCodexClient('{"decision":{"action":"delegate"}}');
+    const reasoner = new CodexReasoner({ client, projectRoot });
+
+    await expect(reasoner.decide({ ...runtimeContext, projectPath: projectRoot })).rejects.toMatchObject({
+      name: "CodexRoleError",
+      code: "invalid_model_output",
+    });
+  });
 });
 
 describe("CodexWorker", () => {
@@ -143,6 +171,29 @@ describe("CodexWorker", () => {
     expect(client.requests[0]?.prompt).not.toContain(runtimeContext.sessionId);
   });
 
+  it("exposes the isolated worker thread through an execution envelope", async () => {
+    const projectRoot = await makeRoot();
+    const client = new RecordingCodexClient(
+      JSON.stringify({
+        result: {
+          status: "completed",
+          summary: "Added /status.",
+          changedFiles: ["src/status.ts"],
+          verification: [],
+          risks: [],
+        },
+      }),
+      "worker-thread-1",
+    );
+    const worker = new CodexWorker({ client, projectRoot });
+
+    await expect(worker.executeWithMetadata({ ...workerTask, context: { ...workerTask.context, projectPath: projectRoot } })).resolves.toMatchObject({
+      threadId: "worker-thread-1",
+      result: { status: "completed" },
+    });
+    expect(worker.threadId).toBe("worker-thread-1");
+  });
+
   it("rejects malformed model output as a typed role error before it can be treated as a worker result", async () => {
     const projectRoot = await makeRoot();
     const client = new RecordingCodexClient('{"result":{"status":"completed"}}');
@@ -152,5 +203,46 @@ describe("CodexWorker", () => {
       name: "CodexRoleError",
       code: "invalid_model_output",
     });
+  });
+});
+
+describe("Codex output schemas", () => {
+  it("materializes both valid schemas atomically without leftover temporary files", async () => {
+    const projectRoot = await makeRoot();
+    const paths = await ensureCodexSchemas(projectRoot);
+
+    const decisionSchema = JSON.parse(await readFile(paths.decision, "utf8"));
+    const workerSchema = JSON.parse(await readFile(paths.workerResult, "utf8"));
+    const ajv = new Ajv({ strict: false });
+    expect(ajv.compile(decisionSchema)).toBeTypeOf("function");
+    expect(ajv.compile(workerSchema)).toBeTypeOf("function");
+    await expect(readdir(join(projectRoot, ".kira", "schemas"))).resolves.not.toContain(
+      expect.stringMatching(/\.tmp$/),
+    );
+  });
+
+  it("rejects a schema directory symlink without writing outside the project root", async () => {
+    const projectRoot = await makeRoot();
+    const outsideRoot = await makeRoot();
+    const kiraRoot = join(projectRoot, ".kira");
+    await symlink(outsideRoot, kiraRoot);
+
+    await expect(ensureCodexSchemas(projectRoot)).rejects.toMatchObject({
+      name: "CodexSchemaError",
+    });
+    await expect(readdir(outsideRoot)).resolves.toEqual([]);
+  });
+
+  it("rejects a schemas symlink without writing outside the project root", async () => {
+    const projectRoot = await makeRoot();
+    const outsideRoot = await makeRoot();
+    const kiraRoot = join(projectRoot, ".kira");
+    await mkdir(kiraRoot);
+    await symlink(outsideRoot, join(kiraRoot, "schemas"));
+
+    await expect(ensureCodexSchemas(projectRoot)).rejects.toMatchObject({
+      name: "CodexSchemaError",
+    });
+    await expect(readdir(outsideRoot)).resolves.toEqual([]);
   });
 });

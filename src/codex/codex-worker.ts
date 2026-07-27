@@ -11,6 +11,11 @@ export interface CodexWorkerOptions {
   timeoutMs?: number;
 }
 
+export interface CodexWorkerExecution {
+  result: WorkerResult;
+  threadId: string;
+}
+
 const DefaultTimeoutMs = 300_000;
 
 function parseWorkerResult(result: CodexRunResult): WorkerResult {
@@ -29,6 +34,7 @@ export class CodexWorker implements Worker {
   private readonly client: Pick<CodexClient, "run">;
   private readonly projectRoot: string;
   private readonly timeoutMs: number;
+  private lastThreadId: string | undefined;
 
   constructor(options: CodexWorkerOptions) {
     this.client = options.client;
@@ -36,7 +42,15 @@ export class CodexWorker implements Worker {
     this.timeoutMs = options.timeoutMs ?? DefaultTimeoutMs;
   }
 
+  get threadId(): string | undefined {
+    return this.lastThreadId;
+  }
+
   async execute(task: WorkerTask): Promise<WorkerResult> {
+    return (await this.executeWithMetadata(task)).result;
+  }
+
+  async executeWithMetadata(task: WorkerTask): Promise<CodexWorkerExecution> {
     const schemas = await ensureCodexSchemas(this.projectRoot);
     const result = await this.client.run({
       cwd: this.projectRoot,
@@ -45,6 +59,8 @@ export class CodexWorker implements Worker {
       outputSchemaPath: schemas.workerResult,
       timeoutMs: this.timeoutMs,
     });
-    return parseWorkerResult(result);
+    const workerResult = parseWorkerResult(result);
+    this.lastThreadId = result.threadId;
+    return { result: workerResult, threadId: result.threadId };
   }
 }

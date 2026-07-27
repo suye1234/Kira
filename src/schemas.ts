@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { DecisionJsonSchema, WorkerResultJsonSchema } from "./protocol.js";
 
@@ -41,6 +41,18 @@ async function atomicWrite(path: string, contents: string): Promise<void> {
   }
 }
 
+async function ensureDirectory(path: string): Promise<void> {
+  try {
+    await mkdir(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  const entry = await lstat(path);
+  if (entry.isSymbolicLink() || !entry.isDirectory()) {
+    throw new CodexSchemaError("Schema path contains a non-directory or symbolic link");
+  }
+}
+
 /** Write the exact JSON Schemas Codex receives, without allowing caller paths. */
 export async function ensureCodexSchemas(projectRoot: string): Promise<CodexSchemaPaths> {
   const root = resolve(projectRoot);
@@ -55,6 +67,9 @@ export async function ensureCodexSchemas(projectRoot: string): Promise<CodexSche
   assertContained(root, paths.workerResult);
 
   try {
+    await ensureDirectory(root);
+    await ensureDirectory(join(root, ".kira"));
+    await ensureDirectory(schemaDirectory);
     await Promise.all([
       atomicWrite(paths.decision, `${JSON.stringify(DecisionJsonSchema, undefined, 2)}\n`),
       atomicWrite(
