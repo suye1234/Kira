@@ -146,6 +146,42 @@ describe("KiraRuntime", () => {
     expect(worker.executeCalls).toBe(0);
   });
 
+  it("does not let a reasoner mutate persisted conversation history", async () => {
+    const projectRoot = await makeProjectRoot();
+    const store = new SessionStore(projectRoot);
+    const current = await store.create(projectRoot);
+    await store.save({
+      ...current,
+      turns: [
+        {
+          role: "kira",
+          text: "What would you like to build?",
+          createdAt: "2026-07-27T10:00:00.000Z",
+        },
+      ],
+    });
+    const reasoner: Reasoner = {
+      async decide(context) {
+        context.recentTurns[0]!.text = "tampered prior turn";
+        context.recentTurns[1]!.text = "tampered user turn";
+        return { action: "respond", response: "I will help." };
+      },
+      async summarize() {
+        return "unused";
+      },
+    };
+    const { runtime } = createRuntime(projectRoot, reasoner);
+
+    await runtime.handleUserMessage("Build /status.");
+    const saved = await store.load(current.id);
+
+    expect(saved.turns.map(({ role, text }) => ({ role, text }))).toEqual([
+      { role: "kira", text: "What would you like to build?" },
+      { role: "user", text: "Build /status." },
+      { role: "kira", text: "I will help." },
+    ]);
+  });
+
   it("persists a failed state and returns a safe response when the reasoner throws", async () => {
     const projectRoot = await makeProjectRoot();
     const reasoner: Reasoner = {

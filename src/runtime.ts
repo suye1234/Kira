@@ -78,7 +78,7 @@ export class KiraRuntime {
         sessionId: session.id,
         projectPath: this.projectPath,
         userMessage,
-        recentTurns: session.turns,
+        recentTurns: session.turns.map((turn) => ({ ...turn })),
         workspace,
         permissions: { workspaceWrite: false },
       });
