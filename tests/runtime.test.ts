@@ -459,6 +459,7 @@ describe("KiraRuntime", () => {
     ["commit", { ...delegateDecision().taskBrief, verificationCommands: ["git commit -m nope"] }],
     ["shell syntax", { ...delegateDecision().taskBrief, verificationCommands: ["npm test && git push"] }],
     ["credential", { ...delegateDecision().taskBrief, goal: "Use the API_TOKEN to publish." }],
+    ["outside workspace write", { ...delegateDecision().taskBrief, goal: "Write the report to /tmp/kira-report.txt." }],
   ])("asks the user rather than delegating an unsafe task brief: %s", async (_label, taskBrief) => {
     const projectRoot = await makeProjectRoot();
     const reasoner: Reasoner = {

@@ -9,9 +9,10 @@ const ShellSyntax = /(?:[|&;><`]|\$\(|\r|\n)/;
 const SensitiveData = /\b(?:api[_-]?key|token|secret|password|credential|private[_-]?key)\b/i;
 const ProhibitedAction = /\b(?:git\s+(?:commit|push|tag|reset)|(?:npm|pnpm|yarn|bun)\s+publish|deploy|release|publish|upload|curl|wget|ssh|scp|rsync)\b/i;
 const BroadDeletion = /\brm\s+-[a-z]*r[a-z]*\s+(?:\/|\.|\*|~)/i;
+const OutsideWorkspaceWrite = /\b(?:write|save|create|modify|move|copy|generate)\b[^\n.]*(?:~\/|\.\.\/|\/(?:tmp|etc|var|users|home|opt|usr)\b)/i;
 
 function containsUnsafeText(value: string): boolean {
-  return SensitiveData.test(value) || ProhibitedAction.test(value) || BroadDeletion.test(value);
+  return SensitiveData.test(value) || ProhibitedAction.test(value) || BroadDeletion.test(value) || OutsideWorkspaceWrite.test(value);
 }
 
 /**
