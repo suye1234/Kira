@@ -17,7 +17,7 @@ import type { CodexRunRequest, CodexRunResult } from "../src/codex/client.js";
 import { CodexReasoner } from "../src/codex/codex-reasoner.js";
 import { CodexWorker } from "../src/codex/codex-worker.js";
 import type { TaskBrief } from "../src/protocol.js";
-import type { RuntimeContext, WorkerTask } from "../src/roles.js";
+import type { CompletionContext, RuntimeContext, WorkerTask } from "../src/roles.js";
 import { ensureCodexSchemas } from "../src/schemas.js";
 
 const roots: string[] = [];
@@ -55,6 +55,20 @@ const workerTask: WorkerTask = {
     projectPath: "/projects/kira",
     workspaceWrite: true,
   },
+};
+
+const completionContext: CompletionContext = {
+  sessionId: runtimeContext.sessionId,
+  projectPath: runtimeContext.projectPath,
+  task: workerTask,
+  result: {
+    status: "completed",
+    summary: "Added /status.",
+    changedFiles: ["src/status.ts"],
+    verification: [],
+    risks: [],
+  },
+  workspace: runtimeContext.workspace,
 };
 
 class RecordingCodexClient {
@@ -148,6 +162,48 @@ describe("CodexReasoner", () => {
       code: "invalid_model_output",
     });
   });
+
+  it("uses a summary-only schema and advances its thread after a valid summary", async () => {
+    const projectRoot = await makeRoot();
+    const client = new RecordingCodexClient(
+      JSON.stringify({ decision: { action: "respond", response: "The change is verified." } }),
+      "summary-thread",
+    );
+    const reasoner = new CodexReasoner({ client, projectRoot, threadId: "saved-thread" });
+
+    await expect(reasoner.summarize({ ...completionContext, projectPath: projectRoot })).resolves.toBe(
+      "The change is verified.",
+    );
+    expect(reasoner.threadId).toBe("summary-thread");
+    expect(client.requests[0]).toMatchObject({ resumeThreadId: "saved-thread" });
+    await expect(readFile(client.requests[0]!.outputSchemaPath, "utf8")).resolves.toContain(
+      '"const": "respond"',
+    );
+    await expect(readFile(client.requests[0]!.outputSchemaPath, "utf8")).resolves.not.toContain(
+      '"delegate"',
+    );
+  });
+
+  it("rejects non-response summaries without advancing its saved thread", async () => {
+    const projectRoot = await makeRoot();
+    const client = new RecordingCodexClient(
+      JSON.stringify({
+        decision: {
+          action: "delegate",
+          response: "I will delegate it.",
+          taskBrief,
+        },
+      }),
+      "invalid-summary-thread",
+    );
+    const reasoner = new CodexReasoner({ client, projectRoot, threadId: "saved-thread" });
+
+    await expect(reasoner.summarize({ ...completionContext, projectPath: projectRoot })).rejects.toMatchObject({
+      name: "CodexRoleError",
+      code: "invalid_summary",
+    });
+    expect(reasoner.threadId).toBe("saved-thread");
+  });
 });
 
 describe("CodexWorker", () => {
@@ -217,15 +273,17 @@ describe("CodexWorker", () => {
 });
 
 describe("Codex output schemas", () => {
-  it("materializes both valid schemas atomically without leftover temporary files", async () => {
+  it("materializes all valid schemas atomically without leftover temporary files", async () => {
     const projectRoot = await makeRoot();
     const paths = await ensureCodexSchemas(projectRoot);
 
     const decisionSchema = JSON.parse(await readFile(paths.decision, "utf8"));
     const workerSchema = JSON.parse(await readFile(paths.workerResult, "utf8"));
+    const summarySchema = JSON.parse(await readFile(paths.summary, "utf8"));
     const ajv = new Ajv({ strict: false });
     expect(ajv.compile(decisionSchema)).toBeTypeOf("function");
     expect(ajv.compile(workerSchema)).toBeTypeOf("function");
+    expect(ajv.compile(summarySchema)).toBeTypeOf("function");
     await expect(readdir(join(projectRoot, ".kira", "schemas"))).resolves.not.toContain(
       expect.stringMatching(/\.tmp$/),
     );
@@ -275,12 +333,41 @@ describe("Codex output schemas", () => {
       }),
     ).rejects.toMatchObject({ name: "CodexSchemaError" });
 
-    expect(temporaryWrites).toEqual([
+    expect(temporaryWrites).toHaveLength(3);
+    expect(temporaryWrites).toEqual(expect.arrayContaining([
       expect.stringMatching(/decision\.json\.[^.]+\.tmp$/),
       expect.stringMatching(/worker-result\.json\.[^.]+\.tmp$/),
-    ]);
+      expect.stringMatching(/summary\.json\.[^.]+\.tmp$/),
+    ]));
     await expect(readdir(join(projectRoot, ".kira", "schemas"))).resolves.not.toContain(
       expect.stringMatching(/\.tmp$/),
     );
+  });
+
+  it("detects a schemas symlink swap before rename and leaves no schema content outside the root", async () => {
+    const projectRoot = await makeRoot();
+    const outsideRoot = await makeRoot();
+    const schemaDirectory = join(projectRoot, ".kira", "schemas");
+    let swapped = false;
+
+    await expect(
+      ensureCodexSchemas(projectRoot, {
+        mkdir,
+        lstat,
+        rename,
+        rm,
+        async writeFile(path, data, options) {
+          if (!swapped) {
+            swapped = true;
+            await rm(schemaDirectory, { recursive: true });
+            await symlink(outsideRoot, schemaDirectory);
+          }
+          await writeFile(path, data, options);
+        },
+      }),
+    ).rejects.toMatchObject({ name: "CodexSchemaError" });
+
+    expect(swapped).toBe(true);
+    await expect(readdir(outsideRoot)).resolves.toEqual([]);
   });
 });

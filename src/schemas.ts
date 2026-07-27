@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { DecisionJsonSchema, WorkerResultJsonSchema } from "./protocol.js";
 
 export interface SchemaFileSystem {
@@ -22,6 +22,7 @@ const NodeSchemaFileSystem: SchemaFileSystem = {
 export interface CodexSchemaPaths {
   decision: string;
   workerResult: string;
+  summary: string;
 }
 
 export class CodexSchemaError extends Error {
@@ -44,18 +45,40 @@ function assertContained(root: string, path: string): void {
   }
 }
 
+async function revalidateDirectoryChain(
+  root: string,
+  schemaDirectory: string,
+  fileSystem: SchemaFileSystem,
+): Promise<void> {
+  for (const path of [root, join(root, ".kira"), schemaDirectory]) {
+    const entry = await fileSystem.lstat(path);
+    if (entry.isSymbolicLink() || !entry.isDirectory()) {
+      throw new CodexSchemaError("Schema path contains a non-directory or symbolic link");
+    }
+  }
+}
+
 async function atomicWrite(
   path: string,
   contents: string,
+  root: string,
+  schemaDirectory: string,
   fileSystem: SchemaFileSystem,
 ): Promise<void> {
-  await fileSystem.mkdir(dirname(path), { recursive: true });
   const temporaryPath = `${path}.${randomUUID()}.tmp`;
+  let renamed = false;
 
   try {
+    await revalidateDirectoryChain(root, schemaDirectory, fileSystem);
     await fileSystem.writeFile(temporaryPath, contents, "utf8");
+    await revalidateDirectoryChain(root, schemaDirectory, fileSystem);
     await fileSystem.rename(temporaryPath, path);
+    renamed = true;
+    await revalidateDirectoryChain(root, schemaDirectory, fileSystem);
   } catch (error) {
+    if (renamed) {
+      await fileSystem.rm(path, { force: true }).catch(() => undefined);
+    }
     await fileSystem.rm(temporaryPath, { force: true }).catch(() => undefined);
     throw error;
   }
@@ -76,6 +99,23 @@ async function ensureDirectory(
   }
 }
 
+const SummaryResponseJsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    decision: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        action: { const: "respond" },
+        response: { type: "string", minLength: 1 },
+      },
+      required: ["action", "response"],
+    },
+  },
+  required: ["decision"],
+} as const;
+
 /** Write the exact JSON Schemas Codex receives, without allowing caller paths. */
 export async function ensureCodexSchemas(
   projectRoot: string,
@@ -86,25 +126,43 @@ export async function ensureCodexSchemas(
   const paths: CodexSchemaPaths = {
     decision: join(schemaDirectory, "decision.json"),
     workerResult: join(schemaDirectory, "worker-result.json"),
+    summary: join(schemaDirectory, "summary.json"),
   };
 
   assertContained(root, schemaDirectory);
   assertContained(root, paths.decision);
   assertContained(root, paths.workerResult);
+  assertContained(root, paths.summary);
 
   try {
     await ensureDirectory(root, fileSystem);
     await ensureDirectory(join(root, ".kira"), fileSystem);
     await ensureDirectory(schemaDirectory, fileSystem);
+    await revalidateDirectoryChain(root, schemaDirectory, fileSystem);
+    // Node's portable path APIs lack openat/dirfd handles. A hostile process can
+    // still replace a directory between a check and an operation; rechecking
+    // before and after each write/rename detects that swap and removes files we
+    // created, but cannot make this sequence fully race-free.
     const writes = await Promise.allSettled([
       atomicWrite(
         paths.decision,
         `${JSON.stringify(DecisionJsonSchema, undefined, 2)}\n`,
+        root,
+        schemaDirectory,
         fileSystem,
       ),
       atomicWrite(
         paths.workerResult,
         `${JSON.stringify(WorkerResultJsonSchema, undefined, 2)}\n`,
+        root,
+        schemaDirectory,
+        fileSystem,
+      ),
+      atomicWrite(
+        paths.summary,
+        `${JSON.stringify(SummaryResponseJsonSchema, undefined, 2)}\n`,
+        root,
+        schemaDirectory,
         fileSystem,
       ),
     ]);
@@ -112,6 +170,7 @@ export async function ensureCodexSchemas(
       (write): write is PromiseRejectedResult => write.status === "rejected",
     );
     if (failedWrite !== undefined) throw failedWrite.reason;
+    await revalidateDirectoryChain(root, schemaDirectory, fileSystem);
   } catch (error) {
     throw new CodexSchemaError("Could not write Codex output schemas", { cause: error });
   }

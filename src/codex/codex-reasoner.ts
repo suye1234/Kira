@@ -1,4 +1,5 @@
 import type { CodexClient, CodexRunResult } from "./client.js";
+import { z } from "zod";
 import { DecisionEnvelopeSchema, type Decision } from "../protocol.js";
 import type { CompletionContext, Reasoner, RuntimeContext } from "../roles.js";
 import { buildReasonerPrompt, buildSummaryPrompt } from "../prompts/reasoner.js";
@@ -32,6 +33,25 @@ function parseDecision(result: CodexRunResult): Decision {
     throw new CodexRoleError(
       "invalid_model_output",
       "Codex reasoner returned output that does not match the decision contract",
+      { cause: error },
+    );
+  }
+}
+
+const SummaryEnvelopeSchema = z.strictObject({
+  decision: z.strictObject({
+    action: z.literal("respond"),
+    response: z.string().min(1),
+  }),
+});
+
+function parseSummary(result: CodexRunResult): string {
+  try {
+    return SummaryEnvelopeSchema.parse(JSON.parse(result.finalResponse)).decision.response;
+  } catch (error) {
+    throw new CodexRoleError(
+      "invalid_summary",
+      "Codex reasoner summary must be a direct response matching the summary contract",
       { cause: error },
     );
   }
@@ -77,20 +97,14 @@ export class CodexReasoner implements Reasoner {
       cwd: this.projectRoot,
       prompt: buildSummaryPrompt(context),
       sandbox: "read-only",
-      outputSchemaPath: schemas.decision,
+      outputSchemaPath: schemas.summary,
       ...(this.currentThreadId === undefined
         ? {}
         : { resumeThreadId: this.currentThreadId }),
       timeoutMs: this.timeoutMs,
     });
-    const decision = parseDecision(result);
+    const response = parseSummary(result);
     this.currentThreadId = result.threadId;
-    if (decision.action !== "respond") {
-      throw new CodexRoleError(
-        "invalid_summary",
-        "Codex reasoner summary must be a direct response",
-      );
-    }
-    return decision.response;
+    return response;
   }
 }
