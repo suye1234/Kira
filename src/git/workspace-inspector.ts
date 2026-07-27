@@ -1,5 +1,8 @@
 /// <reference types="node" />
 
+import { createHash } from "node:crypto";
+import { lstat, readFile, readlink } from "node:fs/promises";
+import { join } from "node:path";
 import { resolve } from "node:path";
 import {
   NodeCommandRunner,
@@ -29,6 +32,12 @@ export interface WorkspaceSnapshot {
   clean: boolean;
   changedPaths: string[];
   files: GitFileState[];
+  /**
+   * State and worktree-content evidence for paths that were already dirty.
+   * It lets comparison distinguish a worker edit from a user edit on the same
+   * path without treating all pre-existing changes as worker output.
+   */
+  changedPathFingerprints?: Record<string, string>;
 }
 
 export interface WorkspaceComparison {
@@ -132,14 +141,22 @@ export class WorkspaceInspector {
   async compare(baseline: WorkspaceSnapshot): Promise<WorkspaceComparison> {
     const current = await this.captureSnapshot("compare workspace");
     const baselinePaths = new Set(baseline.changedPaths);
+    const baselineFingerprints = baseline.changedPathFingerprints;
+    const currentFingerprints = current.changedPathFingerprints;
+    const changedPreExistingPaths = baselineFingerprints === undefined || currentFingerprints === undefined
+      ? []
+      : [...baselinePaths].filter(
+          (path) => baselineFingerprints[path] !== currentFingerprints[path],
+        );
 
     return {
       baseline,
       current,
       preExistingPaths: [...baseline.changedPaths],
-      newlyChangedPaths: current.changedPaths.filter(
-        (path) => !baselinePaths.has(path),
-      ),
+      newlyChangedPaths: [...new Set([
+        ...current.changedPaths.filter((path) => !baselinePaths.has(path)),
+        ...changedPreExistingPaths,
+      ])].sort((left, right) => left.localeCompare(right)),
     };
   }
 
@@ -218,7 +235,41 @@ export class WorkspaceInspector {
       clean: files.length === 0,
       changedPaths: files.map((file) => file.path),
       files,
+      changedPathFingerprints: Object.fromEntries(
+        await Promise.all(
+          files.map(async (file) => [
+            file.path,
+            await this.fingerprintFileState(file),
+          ]),
+        ),
+      ),
     };
+  }
+
+  private async fingerprintFileState(file: GitFileState): Promise<string> {
+    const state = [
+      file.indexStatus,
+      file.worktreeStatus,
+      file.kind,
+      file.originalPath ?? "",
+    ].join("\0");
+    const path = join(this.cwd, file.path);
+    let content: Buffer;
+    try {
+      const metadata = await lstat(path);
+      content = metadata.isSymbolicLink()
+        ? Buffer.from(await readlink(path), "utf8")
+        : await readFile(path);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT") throw error;
+      content = Buffer.from("<missing>", "utf8");
+    }
+    return createHash("sha256")
+      .update(state)
+      .update("\0")
+      .update(content)
+      .digest("hex");
   }
 
   private runGit(args: string[]): Promise<CommandResult> {

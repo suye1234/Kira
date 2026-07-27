@@ -176,11 +176,28 @@ describe("WorkspaceInspector", () => {
     const comparison = await inspector.compare(baseline);
 
     expect(comparison.preExistingPaths).toEqual(["tracked.txt"]);
-    expect(comparison.newlyChangedPaths).toEqual(["new after baseline.txt"]);
+    expect(comparison.newlyChangedPaths).toEqual([
+      "new after baseline.txt",
+      "tracked.txt",
+    ]);
     expect(comparison.current.changedPaths).toEqual([
       "new after baseline.txt",
       "tracked.txt",
     ]);
+  });
+
+  it("attributes a new edit to a path that was already dirty at the baseline", async () => {
+    const cwd = await makeRepository();
+    await writeFile(join(cwd, "tracked.txt"), "user edit\n", "utf8");
+    const inspector = new WorkspaceInspector(cwd);
+    const baseline = await inspector.captureBaseline();
+
+    await writeFile(join(cwd, "tracked.txt"), "worker edit\n", "utf8");
+
+    const comparison = await inspector.compare(baseline);
+
+    expect(comparison.preExistingPaths).toEqual(["tracked.txt"]);
+    expect(comparison.newlyChangedPaths).toEqual(["tracked.txt"]);
   });
 
   it("keeps baseline paths identified as pre-existing even when later resolved", async () => {
@@ -194,7 +211,7 @@ describe("WorkspaceInspector", () => {
 
     expect(comparison.current.clean).toBe(true);
     expect(comparison.preExistingPaths).toEqual(["tracked.txt"]);
-    expect(comparison.newlyChangedPaths).toEqual([]);
+    expect(comparison.newlyChangedPaths).toEqual(["tracked.txt"]);
   });
 
   it("parses spaces and NUL-delimited rename records without losing the original path", async () => {
