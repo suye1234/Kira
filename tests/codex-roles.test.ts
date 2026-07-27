@@ -370,4 +370,33 @@ describe("Codex output schemas", () => {
     expect(swapped).toBe(true);
     await expect(readdir(outsideRoot)).resolves.toEqual([]);
   });
+
+  it("does not delete an external final schema after a post-rename symlink swap", async () => {
+    const projectRoot = await makeRoot();
+    const outsideRoot = await makeRoot();
+    const schemaDirectory = join(projectRoot, ".kira", "schemas");
+    const sentinelPath = join(outsideRoot, "decision.json");
+    await writeFile(sentinelPath, "do not delete", "utf8");
+    let swapped = false;
+
+    await expect(
+      ensureCodexSchemas(projectRoot, {
+        mkdir,
+        lstat,
+        async rename(from, to) {
+          await rename(from, to);
+          if (!swapped && String(to).endsWith("decision.json")) {
+            swapped = true;
+            await rm(schemaDirectory, { recursive: true });
+            await symlink(outsideRoot, schemaDirectory);
+          }
+        },
+        rm,
+        writeFile,
+      }),
+    ).rejects.toMatchObject({ name: "CodexSchemaError" });
+
+    expect(swapped).toBe(true);
+    await expect(readFile(sentinelPath, "utf8")).resolves.toBe("do not delete");
+  });
 });

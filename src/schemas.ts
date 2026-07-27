@@ -66,19 +66,16 @@ async function atomicWrite(
   fileSystem: SchemaFileSystem,
 ): Promise<void> {
   const temporaryPath = `${path}.${randomUUID()}.tmp`;
-  let renamed = false;
-
   try {
     await revalidateDirectoryChain(root, schemaDirectory, fileSystem);
     await fileSystem.writeFile(temporaryPath, contents, "utf8");
     await revalidateDirectoryChain(root, schemaDirectory, fileSystem);
     await fileSystem.rename(temporaryPath, path);
-    renamed = true;
     await revalidateDirectoryChain(root, schemaDirectory, fileSystem);
   } catch (error) {
-    if (renamed) {
-      await fileSystem.rm(path, { force: true }).catch(() => undefined);
-    }
+    // Do not remove the final path after a failed chain validation: a swapped
+    // parent may redirect that path to an attacker-owned existing file. The
+    // temporary path is unique to this write and is the only cleanup target.
     await fileSystem.rm(temporaryPath, { force: true }).catch(() => undefined);
     throw error;
   }
@@ -141,8 +138,9 @@ export async function ensureCodexSchemas(
     await revalidateDirectoryChain(root, schemaDirectory, fileSystem);
     // Node's portable path APIs lack openat/dirfd handles. A hostile process can
     // still replace a directory between a check and an operation; rechecking
-    // before and after each write/rename detects that swap and removes files we
-    // created, but cannot make this sequence fully race-free.
+    // before and after each write/rename detects that swap and avoids following
+    // an unsafe final path for cleanup, but cannot make this sequence fully
+    // race-free.
     const writes = await Promise.allSettled([
       atomicWrite(
         paths.decision,
