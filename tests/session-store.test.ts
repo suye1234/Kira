@@ -332,7 +332,7 @@ describe("SessionStore", () => {
     await expect(store.saveTask(session.id, { ...task, status: "completed", pendingStatus: "completed" })).rejects.toMatchObject({ operation: "save task" });
   });
 
-  it("marks an interrupted working task failed before accepting a new turn", async () => {
+  it.each(["working", "verifying"] as const)("marks an interrupted %s task failed before accepting a new turn", async (status) => {
     const projectRoot = await makeProjectRoot();
     const store = new SessionStore(projectRoot);
     const session = await store.create(projectRoot);
@@ -352,7 +352,7 @@ describe("SessionStore", () => {
       createdAt: "2026-07-27T00:00:00.000Z",
       updatedAt: "2026-07-27T00:00:00.000Z",
     };
-    await store.save({ ...session, status: "working", currentTaskId: taskId });
+    await store.save({ ...session, status, currentTaskId: taskId });
     await store.saveTask(session.id, task);
 
     const recovered = await store.reconcileTaskFinalizations(await store.load(session.id));
