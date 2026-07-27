@@ -258,6 +258,7 @@ describe("Codex output schemas", () => {
 
   it("cleans temporary siblings when an atomic schema rename fails", async () => {
     const projectRoot = await makeRoot();
+    const temporaryWrites: string[] = [];
 
     await expect(
       ensureCodexSchemas(projectRoot, {
@@ -267,10 +268,17 @@ describe("Codex output schemas", () => {
           throw new Error("forced rename failure");
         },
         rm,
-        writeFile,
+        async writeFile(path, data, options) {
+          temporaryWrites.push(String(path));
+          await writeFile(path, data, options);
+        },
       }),
     ).rejects.toMatchObject({ name: "CodexSchemaError" });
 
+    expect(temporaryWrites).toEqual([
+      expect.stringMatching(/decision\.json\.[^.]+\.tmp$/),
+      expect.stringMatching(/worker-result\.json\.[^.]+\.tmp$/),
+    ]);
     await expect(readdir(join(projectRoot, ".kira", "schemas"))).resolves.not.toContain(
       expect.stringMatching(/\.tmp$/),
     );
