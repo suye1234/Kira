@@ -37,7 +37,7 @@ These commands are handled locally and do not call Codex. Command names are case
 | Command | What it does |
 | --- | --- |
 | `/help` | Show the available commands. |
-| `/status` | Show the project path, Git cleanliness, Codex role availability, and current session/task state. |
+| `/status` | Show the project path, Git cleanliness, Codex role availability, and current session state. |
 | `/exit` | Leave Kira. |
 
 Press `Ctrl+C` while a worker task is active to request cancellation; press it again to leave Kira. When no task is active, `Ctrl+C` leaves Kira.
