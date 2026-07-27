@@ -81,6 +81,17 @@ afterEach(async () => {
 });
 
 describe("KiraRepl", () => {
+  it("renders a startup banner and establishes the Kira input prompt", async () => {
+    const repl = startRepl(makeDependencies());
+    await flush();
+
+    expect(repl.text).toContain("Kira");
+    expect(repl.text).toContain("/help");
+    expect(repl.text).toContain("/status");
+    expect(repl.text).toContain("/exit");
+    expect(repl.text).toContain("Kira > ");
+  });
+
   it("sends a normal line to the runtime and renders Kira's response", async () => {
     const dependencies = makeDependencies();
     const repl = startRepl(dependencies);

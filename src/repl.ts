@@ -62,6 +62,8 @@ export class KiraRepl {
 
     this.readline = createInterface({
       input: this.input,
+      output: this.output,
+      prompt: "Kira > ",
       terminal: (this.input as Readable & { isTTY?: boolean }).isTTY === true,
     });
     this.readline.on("line", (line) => {
@@ -76,6 +78,15 @@ export class KiraRepl {
       void this.interrupt();
     });
     this.output.on("error", () => this.fail(new Error("Kira REPL output stream failed")));
+
+    void this.write(
+      [
+        "Kira · local working partner",
+        `Project: ${this.dependencies.projectPath}`,
+        "Type /help for commands · /status for context · /exit to leave",
+        "",
+      ].join("\n"),
+    ).then(() => this.readline?.prompt()).catch((error: unknown) => this.fail(this.processingError(error)));
 
     const completion = new Promise<void>((resolve, reject) => {
       this.completion = { resolve, reject };
