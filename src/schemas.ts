@@ -104,7 +104,7 @@ const SummaryResponseJsonSchema = {
       type: "object",
       additionalProperties: false,
       properties: {
-        action: { const: "respond" },
+        action: { type: "string", const: "respond" },
         response: { type: "string", minLength: 1 },
       },
       required: ["action", "response"],

@@ -358,6 +358,10 @@ describe("Codex output schemas", () => {
     expect(ajv.compile(decisionSchema)).toBeTypeOf("function");
     expect(ajv.compile(workerSchema)).toBeTypeOf("function");
     expect(ajv.compile(summarySchema)).toBeTypeOf("function");
+    expect(summarySchema.properties.decision.properties.action).toEqual({
+      type: "string",
+      const: "respond",
+    });
     await expect(readdir(join(projectRoot, ".kira", "schemas"))).resolves.not.toContain(
       expect.stringMatching(/\.tmp$/),
     );
