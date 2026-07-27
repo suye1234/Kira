@@ -134,6 +134,12 @@ describe("CodexReasoner", () => {
     expect(client.requests[0]?.prompt).toContain(
       "Kira can delegate an allowed coding task to a separate workspace-write Worker",
     );
+    expect(client.requests[0]?.prompt).toContain(
+      "git diff --check",
+    );
+    expect(client.requests[0]?.prompt).toContain(
+      "Do not use shell operators or auxiliary commands",
+    );
 
     const schemaPath = client.requests[0]!.outputSchemaPath;
     expect(relative(projectRoot, schemaPath)).not.toMatch(/^\.\.(?:\/|$)/);

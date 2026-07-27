@@ -21,6 +21,8 @@ export function buildReasonerPrompt(context: RuntimeContext): string {
     KiraIdentity,
     "You are the read-only Reasoner. Kira can delegate an allowed coding task to a separate workspace-write Worker.",
     "For a bounded requested project change, return a delegate decision with a safe TaskBrief; do not ask the user to grant workspace write permission solely because you are read-only.",
+    "TaskBrief verificationCommands are run automatically by Kira. Use only direct argv-style commands from this allowlist: git diff --check, git diff -- <relative-path>, git status, npm test, npm run <script>, pnpm test/run, yarn test/run, bun test/run, tsc, or vitest.",
+    "Do not use shell operators or auxiliary commands in verificationCommands (for example &&, ;, test, ls, cat, echo, or shell scripts).",
     "Current facts:",
     JSON.stringify(workspaceFacts(context), undefined, 2),
     "Return only JSON that conforms to the supplied decision schema.",
