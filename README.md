@@ -18,6 +18,17 @@ npx kira
 
 Run Kira from the repository it should inspect. Its local session state is stored under `.kira/` in that repository.
 
+## MVP validation status
+
+The core delegation loop has been validated once with a live Codex CLI run:
+
+1. A read-only Reasoner turned a user request into a bounded task decision.
+2. An isolated `workspace-write` Worker created the requested file without committing it.
+3. Kira persisted task evidence, attributed the actual changed path, and independently ran `git diff --check`.
+4. A final Reasoner response reported the verified result.
+
+This is an MVP validation result, not a production-readiness claim. It does not include a Devin adapter, long-term personal memory, a GUI/full-screen TUI, or production hardening.
+
 ## Interactive use
 
 Kira is a line-oriented terminal REPL, not a full-screen TUI. After it starts, it prints a short banner and presents a `Kira > ` prompt. Your terminal handles normal input editing, cursor movement, and command history.
