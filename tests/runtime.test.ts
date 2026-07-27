@@ -1,7 +1,7 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   DiffCheckResult,
   WorkspaceComparison,
@@ -83,9 +83,10 @@ function createRuntime(
   },
 ) {
   let captureCalls = 0;
+  const sessionStore = new SessionStore(projectRoot);
   const runtime = new KiraRuntime({
     projectPath: projectRoot,
-    sessionStore: new SessionStore(projectRoot),
+    sessionStore,
     createWorkspaceInspector: () =>
       inspector ?? {
         async captureBaseline() {
@@ -103,7 +104,13 @@ function createRuntime(
     worker,
   });
 
-  return { runtime, worker, captureCalls: () => captureCalls };
+  return { runtime, worker, sessionStore, captureCalls: () => captureCalls };
+}
+
+async function recordedTask(projectRoot: string, sessionId: string): Promise<Record<string, unknown>> {
+  const tasksRoot = join(projectRoot, ".kira", "sessions", sessionId, "tasks");
+  const [name] = await readdir(tasksRoot);
+  return JSON.parse(await readFile(join(tasksRoot, name ?? ""), "utf8")) as Record<string, unknown>;
 }
 
 afterEach(async () => {
@@ -540,10 +547,15 @@ describe("KiraRuntime", () => {
 
     const result = await runtime.handleUserMessage("Implement it.");
     const saved = await new SessionStore(projectRoot).load(result.sessionId);
+    const task = await recordedTask(projectRoot, result.sessionId);
 
     expect(result).toMatchObject({ outcome, changedPaths: ["src/partial.ts"] });
     expect(saved.status).toBe("failed");
     expect(saved.currentTaskId).toBeUndefined();
+    expect(task).toMatchObject({
+      status: outcome,
+      evidence: { changedPaths: ["src/partial.ts"], workerStatus: outcome },
+    });
     expect(resetCalls).toBe(0);
   });
 
@@ -581,6 +593,48 @@ describe("KiraRuntime", () => {
     });
     expect(result.response).toContain(question);
     expect(saved.turns.at(-1)).toMatchObject({ role: "kira", text: result.response });
+  });
+
+  it("keeps a finalizing task and returns safely when the terminal session write fails", async () => {
+    const projectRoot = await makeProjectRoot();
+    const reasoner: Reasoner = { async decide() { return delegateDecision(); }, async summarize() { return "done"; } };
+    const worker: Worker = { async execute() { return completedWorkerResult(); } };
+    const inspector = { async captureBaseline() { return workspace; }, async compare() { return comparisonWith(["src/task.ts"]); }, async diffCheck() { return cleanDiff; } };
+    const { runtime, sessionStore } = createRuntime(projectRoot, reasoner, worker, inspector);
+    const originalSave = sessionStore.save.bind(sessionStore);
+    vi.spyOn(sessionStore, "save").mockImplementation(async (session) => {
+      if (session.status === "idle" && session.turns.some((turn) => turn.role === "kira")) throw new Error("terminal save failed");
+      await originalSave(session);
+    });
+
+    const result = await runtime.handleUserMessage("Implement it.");
+    const task = await recordedTask(projectRoot, result.sessionId);
+
+    expect(result).toMatchObject({ outcome: "failed", response: expect.stringContaining("couldn't complete") });
+    expect(task).toMatchObject({ status: "finalizing", pendingStatus: "completed", evidence: { changedPaths: ["src/task.ts"] } });
+  });
+
+  it("reconciles a finalizing task after its terminal task write fails", async () => {
+    const projectRoot = await makeProjectRoot();
+    const reasoner: Reasoner = { async decide() { return { action: "respond", response: "reconciled" }; }, async summarize() { return "done"; } };
+    const worker: Worker = { async execute() { return completedWorkerResult(); } };
+    const inspector = { async captureBaseline() { return workspace; }, async compare() { return comparisonWith(["src/task.ts"]); }, async diffCheck() { return cleanDiff; } };
+    const { runtime, sessionStore } = createRuntime(projectRoot, { ...reasoner, async decide() { return delegateDecision(); } }, worker, inspector);
+    const originalSaveTask = sessionStore.saveTask.bind(sessionStore);
+    const saveTask = vi.spyOn(sessionStore, "saveTask").mockImplementation(async (sessionId, task) => {
+      if (task.status === "completed") throw new Error("terminal task save failed");
+      await originalSaveTask(sessionId, task);
+    });
+
+    const first = await runtime.handleUserMessage("Implement it.");
+    expect(first.outcome).toBe("completed");
+    expect(await recordedTask(projectRoot, first.sessionId)).toMatchObject({ status: "finalizing", pendingStatus: "completed" });
+    saveTask.mockRestore();
+    const secondRuntime = createRuntime(projectRoot, reasoner).runtime;
+    await secondRuntime.handleUserMessage("Are we done?");
+    const reconciled = await recordedTask(projectRoot, first.sessionId);
+    expect(reconciled.status).toBe("completed");
+    expect(reconciled.pendingStatus).toBeUndefined();
   });
 });
 
