@@ -1,4 +1,5 @@
 import { access } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { delimiter, join, resolve } from "node:path";
 import { constants } from "node:fs";
 import { CodexClient } from "./codex/client.js";
@@ -9,7 +10,7 @@ import { KiraRepl } from "./repl.js";
 import { KiraRuntime } from "./runtime.js";
 import { SessionStore } from "./session-store.js";
 
-async function commandIsAvailable(command: string): Promise<boolean> {
+export async function commandIsAvailable(command: string): Promise<boolean> {
   const path = process.env.PATH;
   if (path === undefined) return false;
   const candidates = path.split(delimiter).filter(Boolean).map((entry) => join(entry, command));
@@ -26,8 +27,19 @@ async function commandIsAvailable(command: string): Promise<boolean> {
   return checks.some(Boolean);
 }
 
-async function main(): Promise<void> {
-  const projectPath = resolve(process.cwd());
+export interface CreateKiraReplOptions {
+  projectPath?: string;
+  isCodexAvailable?: () => Promise<boolean>;
+}
+
+export async function createKiraRepl(
+  options: CreateKiraReplOptions = {},
+): Promise<KiraRepl> {
+  const projectPath = resolve(options.projectPath ?? process.cwd());
+  const codexAvailable = await (options.isCodexAvailable ?? (() => commandIsAvailable("codex")))();
+  if (!codexAvailable) {
+    throw new Error("Codex CLI is unavailable; install or configure Codex before starting Kira");
+  }
   const sessionStore = new SessionStore(projectPath);
   const client = new CodexClient();
   const reasoner = new CodexReasoner({ client, projectRoot: projectPath });
@@ -39,8 +51,7 @@ async function main(): Promise<void> {
     reasoner,
     worker,
   });
-  const codexAvailable = await commandIsAvailable("codex");
-  const repl = new KiraRepl({
+  return new KiraRepl({
     projectPath,
     runtime,
     sessionStore,
@@ -48,11 +59,17 @@ async function main(): Promise<void> {
     reasoner: { name: "Codex", available: codexAvailable },
     worker: { name: "Codex", available: codexAvailable },
   });
+}
+
+async function main(): Promise<void> {
+  const repl = await createKiraRepl();
   await repl.start();
 }
 
-main().catch((error: unknown) => {
-  const message = error instanceof Error ? error.message : "Unknown startup failure";
-  process.stderr.write(`Kira could not start: ${message}\n`);
-  process.exitCode = 1;
-});
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : "Unknown startup failure";
+    process.stderr.write(`Kira could not start: ${message}\n`);
+    process.exitCode = 1;
+  });
+}

@@ -1,4 +1,5 @@
 import { createInterface, type Interface } from "node:readline";
+import { once } from "node:events";
 import type { Readable, Writable } from "node:stream";
 import type { WorkspaceSnapshot } from "./git/workspace-inspector.js";
 import type { RuntimeResponse } from "./runtime.js";
@@ -37,8 +38,11 @@ export class KiraRepl {
   private readonly input: Readable;
   private readonly output: Writable;
   private readline: Interface | undefined;
-  private closed = false;
+  private acceptingInput = true;
   private lineQueue: Promise<void> = Promise.resolve();
+  private completion: { resolve: () => void; reject: (error: Error) => void } | undefined;
+  private terminalError: Error | undefined;
+  private finalizing = false;
 
   constructor(options: KiraReplOptions) {
     const { input = process.stdin, output = process.stdout, ...dependencies } = options;
@@ -54,28 +58,36 @@ export class KiraRepl {
 
     this.readline = createInterface({ input: this.input, terminal: false });
     this.readline.on("line", (line) => {
+      if (!this.acceptingInput) return;
       this.lineQueue = this.lineQueue
         .then(() => this.handleLine(line))
-        .catch(() => this.write("Kira: I couldn't process that command. Please try again.\n"));
+        .catch((error: unknown) => this.fail(this.processingError(error)));
     });
+    this.input.on("error", () => this.fail(new Error("Kira REPL input stream failed")));
+    this.readline.on("error", () => this.fail(new Error("Kira REPL input stream failed")));
+    this.output.on("error", () => this.fail(new Error("Kira REPL output stream failed")));
 
-    return new Promise((resolve) => {
-      this.readline?.once("close", resolve);
+    const completion = new Promise<void>((resolve, reject) => {
+      this.completion = { resolve, reject };
     });
+    this.readline.once("close", () => {
+      this.acceptingInput = false;
+      void this.finishAfterQueuedWork();
+    });
+    return completion;
   }
 
   close(): void {
-    if (this.closed) return;
-    this.closed = true;
+    this.acceptingInput = false;
     this.readline?.close();
   }
 
   private async handleLine(line: string): Promise<void> {
     const message = line.trim();
-    if (message.length === 0 || this.closed) return;
+    if (message.length === 0) return;
 
     if (message === "/exit") {
-      this.write("Goodbye.\n");
+      await this.write("Goodbye.\n");
       this.close();
       return;
     }
@@ -86,7 +98,7 @@ export class KiraRepl {
     }
 
     const result = await this.dependencies.runtime.handleUserMessage(message);
-    this.write(`Kira: ${result.response}\n`);
+    await this.write(`Kira: ${result.response}\n`);
   }
 
   private async renderStatus(): Promise<void> {
@@ -94,7 +106,7 @@ export class KiraRepl {
       this.loadGitStatus(),
       this.loadSessionStatus(),
     ]);
-    this.write(
+    await this.write(
       [
         `Project: ${this.dependencies.projectPath}`,
         `Git: ${git}`,
@@ -120,12 +132,51 @@ export class KiraRepl {
     try {
       const session = await this.dependencies.sessionStore.loadCurrent();
       return { id: session.id, status: session.status };
-    } catch {
-      return { id: "none", status: "idle" };
+    } catch (error) {
+      if (this.isMissingSession(error)) {
+        return { id: "none", status: "idle" };
+      }
+      return { id: "unavailable", status: "unavailable" };
     }
   }
 
-  private write(text: string): void {
-    this.output.write(text);
+  private isMissingSession(error: unknown): boolean {
+    const nodeError = error as NodeJS.ErrnoException | undefined;
+    return nodeError?.code === "ENOENT";
+  }
+
+  private async write(text: string): Promise<void> {
+    try {
+      if (!this.output.write(text)) {
+        await once(this.output, "drain");
+      }
+    } catch {
+      throw new Error("Kira REPL output stream failed");
+    }
+  }
+
+  private processingError(error: unknown): Error {
+    if (error instanceof Error && error.message === "Kira REPL output stream failed") {
+      return error;
+    }
+    return new Error("Kira couldn't process that command");
+  }
+
+  private fail(error: Error): void {
+    if (this.terminalError !== undefined) return;
+    this.terminalError = error;
+    this.close();
+  }
+
+  private async finishAfterQueuedWork(): Promise<void> {
+    if (this.finalizing) return;
+    this.finalizing = true;
+    await this.lineQueue;
+    if (this.completion === undefined) return;
+    if (this.terminalError === undefined) {
+      this.completion.resolve();
+    } else {
+      this.completion.reject(this.terminalError);
+    }
   }
 }

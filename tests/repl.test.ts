@@ -1,4 +1,5 @@
 import { PassThrough } from "node:stream";
+import { once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceSnapshot } from "../src/git/workspace-inspector.js";
 import type { RuntimeResponse } from "../src/runtime.js";
@@ -109,5 +110,70 @@ describe("KiraRepl", () => {
     expect(dependencies.handleUserMessage).not.toHaveBeenCalled();
     expect(dependencies.loadCurrent).not.toHaveBeenCalled();
     expect(dependencies.captureBaseline).not.toHaveBeenCalled();
+  });
+
+  it("reports an input stream error without an uncaught stream exception", async () => {
+    const dependencies = makeDependencies();
+    const repl = startRepl(dependencies);
+
+    repl.input.destroy(new Error("broken input"));
+
+    await expect(repl.finished).rejects.toThrow("Kira REPL input stream failed");
+  });
+
+  it("reports an output stream error without an unhandled EPIPE", async () => {
+    const dependencies = makeDependencies();
+    const repl = startRepl(dependencies);
+    const outputError = once(repl.output, "error");
+
+    repl.output.destroy(Object.assign(new Error("broken pipe"), { code: "EPIPE" }));
+    await outputError;
+
+    await expect(repl.finished).rejects.toThrow("Kira REPL output stream failed");
+  });
+
+  it("shows no session only when the current-session pointer is absent", async () => {
+    const dependencies = makeDependencies();
+    const missing = Object.assign(new Error("not found"), { code: "ENOENT" });
+    dependencies.loadCurrent.mockRejectedValue(missing);
+    const repl = startRepl(dependencies);
+
+    repl.input.write("/status\n");
+    await flush();
+
+    expect(repl.text).toContain("Session: none");
+    expect(repl.text).toContain("Task: idle");
+  });
+
+  it("shows session unavailable when the current session is corrupt or inaccessible", async () => {
+    const dependencies = makeDependencies();
+    dependencies.loadCurrent.mockRejectedValue(Object.assign(new Error("permission denied"), { code: "EACCES" }));
+    const repl = startRepl(dependencies);
+
+    repl.input.write("/status\n");
+    await flush();
+
+    expect(repl.text).toContain("Session: unavailable");
+    expect(repl.text).toContain("Task: unavailable");
+  });
+
+  it("waits for a queued line to finish before resolving after input EOF", async () => {
+    const dependencies = makeDependencies();
+    let resolveMessage: ((value: RuntimeResponse) => void) | undefined;
+    dependencies.handleUserMessage.mockImplementation(
+      () => new Promise<RuntimeResponse>((resolve) => { resolveMessage = resolve; }),
+    );
+    const repl = startRepl(dependencies);
+
+    repl.input.end("Please wait.\n");
+    await flush();
+    let settled = false;
+    void repl.finished.then(() => { settled = true; });
+    await flush();
+    expect(settled).toBe(false);
+
+    resolveMessage?.({ sessionId: "session-1", response: "Finished." });
+    await repl.finished;
+    expect(repl.text).toContain("Kira: Finished.");
   });
 });
