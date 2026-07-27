@@ -125,33 +125,57 @@ export class KiraRepl {
   }
 
   private async handleLine(line: string): Promise<void> {
+    let restorePrompt = true;
     const trimmed = line.trim();
-    if (trimmed.length === 0) return;
+    try {
+      if (trimmed.length === 0) return;
 
-    const command = trimmed.startsWith("/") ? trimmed.toLowerCase() : undefined;
-    if (command === "/exit") {
-      await this.write("Goodbye.\n");
-      this.close();
-      return;
+      const command = trimmed.startsWith("/") ? trimmed.toLowerCase() : undefined;
+      if (command === "/exit") {
+        restorePrompt = false;
+        await this.write("Goodbye.\n");
+        this.close();
+        return;
+      }
+
+      if (command === "/status") {
+        await this.renderStatus();
+        return;
+      }
+
+      if (command === "/help") {
+        await this.renderHelp();
+        return;
+      }
+
+      if (command !== undefined) {
+        await this.write(`Unknown command: ${trimmed}\nType /help for commands.\n`);
+        return;
+      }
+
+      await this.write("Kira · thinking…\n");
+      const result = await this.dependencies.runtime.handleUserMessage(line);
+      await this.renderRuntimeResponse(result);
+    } finally {
+      if (restorePrompt && this.acceptingInput) {
+        this.readline?.prompt();
+      }
     }
+  }
 
-    if (command === "/status") {
-      await this.renderStatus();
-      return;
+  private async renderRuntimeResponse(result: RuntimeResponse): Promise<void> {
+    switch (result.outcome) {
+      case "needs_input":
+        await this.write(`Kira · input needed: ${result.response}\n`);
+        return;
+      case "failed":
+        await this.write(
+          `Kira · unable to continue: ${result.response} Use /status to inspect local state, then try again.\n`,
+        );
+        return;
+      default:
+        await this.write(`Kira: ${result.response}\n`);
     }
-
-    if (command === "/help") {
-      await this.renderHelp();
-      return;
-    }
-
-    if (command !== undefined) {
-      await this.write(`Unknown command: ${trimmed}\nType /help for commands.\n`);
-      return;
-    }
-
-    const result = await this.dependencies.runtime.handleUserMessage(line);
-    await this.write(`Kira: ${result.response}\n`);
   }
 
   private async renderHelp(): Promise<void> {

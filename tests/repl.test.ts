@@ -92,7 +92,7 @@ describe("KiraRepl", () => {
     expect(repl.text).toContain("Kira > ");
   });
 
-  it("sends a normal line to the runtime and renders Kira's response", async () => {
+  it("shows thinking before a normal Runtime response and restores the prompt", async () => {
     const dependencies = makeDependencies();
     const repl = startRepl(dependencies);
 
@@ -100,7 +100,29 @@ describe("KiraRepl", () => {
     await flush();
 
     expect(dependencies.handleUserMessage).toHaveBeenCalledWith("Help me add status.");
-    expect(repl.text).toContain("Kira: I agree.");
+    expect(repl.text).toContain("Kira · thinking…\nKira: I agree.\nKira > ");
+  });
+
+  it.each([
+    [
+      "needs_input" as const,
+      { sessionId: "session-1", response: "Which package manager?", outcome: "needs_input" as const },
+      "Kira · input needed: Which package manager?",
+    ],
+    [
+      "failed" as const,
+      { sessionId: "session-1", response: "The worker timed out.", outcome: "failed" as const },
+      "Kira · unable to continue: The worker timed out. Use /status to inspect local state, then try again.",
+    ],
+  ])("renders a distinct %s Runtime outcome and restores the prompt", async (_outcome, result, expected) => {
+    const dependencies = makeDependencies();
+    dependencies.handleUserMessage.mockResolvedValue(result);
+    const repl = startRepl(dependencies);
+
+    repl.input.write("Do the task.\n");
+    await flush();
+
+    expect(repl.text).toContain(`Kira · thinking…\n${expected}\nKira > `);
   });
 
   it("preserves normal conversation text when dispatching to Runtime", async () => {
@@ -152,6 +174,22 @@ describe("KiraRepl", () => {
     expect(repl.text).toContain("/help");
     expect(repl.text).toContain("/status");
     expect(repl.text).toContain("/exit");
+    expect(dependencies.handleUserMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["/status", "Task: idle"],
+    ["/help", "Commands:"],
+    ["/unknown", "Unknown command: /unknown"],
+  ])("restores the prompt after the local %s command", async (command, expected) => {
+    const dependencies = makeDependencies();
+    const repl = startRepl(dependencies);
+
+    repl.input.write(`${command}\n`);
+    await flush();
+
+    expect(repl.text).toContain(expected);
+    expect(repl.text.endsWith("Kira > ")).toBe(true);
     expect(dependencies.handleUserMessage).not.toHaveBeenCalled();
   });
 
