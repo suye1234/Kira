@@ -52,6 +52,7 @@ export interface KiraTaskEvidence {
   diffCheckPassed?: boolean | undefined;
   workerStatus?: WorkerResult["status"] | undefined;
   verification: VerificationResult[];
+  interruptionReason?: string | undefined;
 }
 
 export interface KiraTaskRecord {
@@ -115,6 +116,7 @@ const KiraTaskEvidenceSchema = z.strictObject({
       output: z.string(),
     }),
   ),
+  interruptionReason: z.string().min(1).optional(),
 });
 
 const KiraTaskRecordSchema = z.strictObject({
@@ -325,11 +327,34 @@ export class SessionStore {
           };
           await this.save(recovered);
           session = recovered;
+        } else if (task.status === "working") {
+          const recoveredTask: KiraTaskRecord = {
+            ...task,
+            status: "failed",
+            evidence: {
+              changedPaths: [...(task.evidence?.changedPaths ?? [])],
+              ...(task.evidence?.diffCheckPassed === undefined
+                ? {}
+                : { diffCheckPassed: task.evidence.diffCheckPassed }),
+              ...(task.evidence?.workerStatus === undefined
+                ? {}
+                : { workerStatus: task.evidence.workerStatus }),
+              verification: task.evidence?.verification.map((entry) => ({ ...entry })) ?? [],
+              interruptionReason: "This task was interrupted when Kira restarted; the worker outcome could not be verified.",
+            },
+          };
+          await this.saveTask(session.id, recoveredTask);
+          const { currentTaskId: _currentTaskId, ...withoutTask } = session;
+          const recovered: KiraSession = { ...withoutTask, status: "failed" };
+          await this.save(recovered);
+          session = recovered;
         }
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-          throw this.wrap("recover task finalization", path, error, session.id);
-        }
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw this.wrap("recover task finalization", path, error, session.id);
+        const { currentTaskId: _currentTaskId, ...withoutTask } = session;
+        const recovered: KiraSession = { ...withoutTask, status: "failed" };
+        await this.save(recovered);
+        session = recovered;
       }
     }
     if (session.currentTaskId !== undefined || !["idle", "failed"].includes(session.status)) return session;

@@ -78,6 +78,10 @@ export class CodexReasoner implements Reasoner {
     return this.currentThreadId;
   }
 
+  restoreThreadId(threadId: string): void {
+    this.currentThreadId = threadId;
+  }
+
   async decide(context: RuntimeContext): Promise<Decision> {
     const schemas = await ensureCodexSchemas(this.projectRoot);
     const result = await this.runDecision(buildReasonerPrompt(context), schemas.decision);

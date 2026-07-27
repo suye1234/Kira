@@ -331,4 +331,41 @@ describe("SessionStore", () => {
     await expect(store.saveTask(session.id, { ...task, status: "finalizing" })).rejects.toMatchObject({ operation: "save task" });
     await expect(store.saveTask(session.id, { ...task, status: "completed", pendingStatus: "completed" })).rejects.toMatchObject({ operation: "save task" });
   });
+
+  it("marks an interrupted working task failed before accepting a new turn", async () => {
+    const projectRoot = await makeProjectRoot();
+    const store = new SessionStore(projectRoot);
+    const session = await store.create(projectRoot);
+    const taskId = randomUUID();
+    const task = {
+      id: taskId,
+      taskBrief: {
+        title: "Task",
+        goal: "Recover interrupted work.",
+        context: [],
+        constraints: [],
+        acceptanceCriteria: ["Recovery is durable."],
+        verificationCommands: [],
+        riskLevel: "low" as const,
+      },
+      status: "working" as const,
+      createdAt: "2026-07-27T00:00:00.000Z",
+      updatedAt: "2026-07-27T00:00:00.000Z",
+    };
+    await store.save({ ...session, status: "working", currentTaskId: taskId });
+    await store.saveTask(session.id, task);
+
+    const recovered = await store.reconcileTaskFinalizations(await store.load(session.id));
+    const tasksDirectory = join(projectRoot, ".kira", "sessions", session.id, "tasks");
+    const [taskFile] = await readdir(tasksDirectory);
+    const savedTask = JSON.parse(await readFile(join(tasksDirectory, taskFile ?? ""), "utf8")) as Record<string, unknown>;
+
+    expect(recovered).toMatchObject({ id: session.id, status: "failed" });
+    expect(recovered.currentTaskId).toBeUndefined();
+    expect(savedTask).toMatchObject({
+      id: taskId,
+      status: "failed",
+      evidence: { interruptionReason: expect.stringContaining("interrupted") },
+    });
+  });
 });

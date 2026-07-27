@@ -6,6 +6,8 @@ import type {
 } from "./git/workspace-inspector.js";
 import type { Reasoner, Worker } from "./roles.js";
 import type { TaskBrief, WorkerResult } from "./protocol.js";
+import type { CommandRunner } from "./process.js";
+import { NodeCommandRunner } from "./process.js";
 import {
   SessionStore,
   SessionStoreError,
@@ -13,6 +15,10 @@ import {
   type KiraTaskEvidence,
   type KiraTaskRecord,
 } from "./session-store.js";
+import {
+  parseSafeVerificationCommand,
+  taskRequiresUserApproval,
+} from "./task-safety.js";
 
 export interface WorkspaceInspectorLike {
   captureBaseline(): Promise<WorkspaceSnapshot>;
@@ -26,6 +32,7 @@ export interface KiraRuntimeOptions {
   createWorkspaceInspector: (projectPath: string) => WorkspaceInspectorLike;
   reasoner: Reasoner;
   worker: Worker;
+  verificationRunner?: CommandRunner;
 }
 
 export interface RuntimeResponse {
@@ -38,6 +45,7 @@ export interface RuntimeResponse {
 
 interface ThreadAwareReasoner {
   readonly threadId?: string;
+  restoreThreadId?(threadId: string): void;
 }
 
 const AdapterFailureResponse = "I couldn't complete that step. Please try again.";
@@ -82,6 +90,7 @@ export class KiraRuntime {
   ) => WorkspaceInspectorLike;
   private readonly reasoner: Reasoner;
   private readonly worker: Worker;
+  private readonly verificationRunner: CommandRunner;
 
   constructor(options: KiraRuntimeOptions) {
     this.projectPath = options.projectPath;
@@ -89,6 +98,7 @@ export class KiraRuntime {
     this.createWorkspaceInspector = options.createWorkspaceInspector;
     this.reasoner = options.reasoner;
     this.worker = options.worker;
+    this.verificationRunner = options.verificationRunner ?? new NodeCommandRunner();
   }
 
   async handleUserMessage(userMessage: string): Promise<RuntimeResponse> {
@@ -115,8 +125,17 @@ export class KiraRuntime {
           return this.persistResponse(session, decision.response, "idle");
         case "ask_user":
           return this.persistResponse(session, decision.question, "idle");
-        case "delegate":
+        case "delegate": {
+          const approvalReason = taskRequiresUserApproval(decision.taskBrief);
+          if (approvalReason !== undefined) {
+            const question = `${approvalReason} I need your approval before I delegate it.`;
+            return this.persistResponse(session, question, "idle", {
+              outcome: "needs_input",
+              question,
+            });
+          }
           return this.delegate(session, decision.taskBrief, inspector);
+        }
       }
     } catch {
       return this.persistResponse(session, AdapterFailureResponse, "failed");
@@ -126,7 +145,9 @@ export class KiraRuntime {
   private async loadOrCreateCurrentSession(): Promise<KiraSession> {
     try {
       const session = await this.sessionStore.loadCurrent();
-      return this.sessionStore.reconcileTaskFinalizations(session);
+      const reconciled = await this.sessionStore.reconcileTaskFinalizations(session);
+      this.restoreReasonerThreadId(reconciled);
+      return reconciled;
     } catch (error) {
       if (isMissingCurrentSession(error)) {
         return this.sessionStore.create(this.projectPath);
@@ -244,6 +265,20 @@ export class KiraRuntime {
       );
     }
 
+    const verification = await this.runVerificationCommands(taskBrief);
+    if (!verification.every((entry) => entry.passed)) {
+      return this.finishTaskAndRespond(
+        session.id,
+        this.clearCurrentTask(verifying),
+        taskRecord,
+        "failed",
+        this.taskEvidence(changedPaths, result, diffCheck, verification),
+        WorkerFailureResponse,
+        "failed",
+        { outcome: "failed", changedPaths },
+      );
+    }
+
     try {
       const response = await this.reasoner.summarize({
         sessionId: session.id,
@@ -257,7 +292,7 @@ export class KiraRuntime {
         this.withReasonerThreadId(this.clearCurrentTask(verifying)),
         taskRecord,
         "completed",
-        this.taskEvidence(changedPaths, result, diffCheck),
+        this.taskEvidence(changedPaths, result, diffCheck, verification),
         response,
         "idle",
         { outcome: "completed", changedPaths },
@@ -268,7 +303,7 @@ export class KiraRuntime {
         this.clearCurrentTask(verifying),
         taskRecord,
         "failed",
-        this.taskEvidence(changedPaths, result, diffCheck),
+        this.taskEvidence(changedPaths, result, diffCheck, verification),
         WorkerFailureResponse,
         "failed",
         { outcome: "failed", changedPaths },
@@ -286,17 +321,49 @@ export class KiraRuntime {
     return typeof threadId === "string" ? { ...session, reasonerThreadId: threadId } : session;
   }
 
+  private restoreReasonerThreadId(session: KiraSession): void {
+    if (session.reasonerThreadId === undefined) return;
+    (this.reasoner as Reasoner & ThreadAwareReasoner).restoreThreadId?.(session.reasonerThreadId);
+  }
+
   private taskEvidence(
     changedPaths: string[],
     result: WorkerResult,
     diffCheck: DiffCheckResult,
+    verification = result.verification,
   ): KiraTaskEvidence {
     return {
       changedPaths: [...changedPaths],
       diffCheckPassed: diffCheck.passed,
       workerStatus: result.status,
-      verification: result.verification.map((entry) => ({ ...entry })),
+      verification: verification.map((entry) => ({ ...entry })),
     };
+  }
+
+  private async runVerificationCommands(taskBrief: TaskBrief): Promise<KiraTaskEvidence["verification"]> {
+    const verification: KiraTaskEvidence["verification"] = [];
+    for (const requestedCommand of taskBrief.verificationCommands) {
+      const parsed = parseSafeVerificationCommand(requestedCommand);
+      if (parsed === undefined) {
+        verification.push({ command: requestedCommand, passed: false, output: "Command rejected by Kira runtime safety policy." });
+        continue;
+      }
+      try {
+        const result = await this.verificationRunner.run(parsed.command, parsed.args, {
+          cwd: this.projectPath,
+          timeoutMs: 120_000,
+        });
+        const output = [result.stdout, result.stderr].filter(Boolean).join("\n");
+        verification.push({
+          command: requestedCommand,
+          passed: result.exitCode === 0 && !result.timedOut && !result.stdoutTruncated && !result.stderrTruncated,
+          output,
+        });
+      } catch {
+        verification.push({ command: requestedCommand, passed: false, output: "Kira could not run this verification command." });
+      }
+    }
+    return verification;
   }
 
   /** Persist a pending terminal task, then session, then task terminal state. */
