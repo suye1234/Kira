@@ -62,6 +62,19 @@ async function flush(): Promise<void> {
   await new Promise((resolve) => setImmediate(resolve));
 }
 
+async function waitForOutput(
+  repl: { readonly text: string },
+  expected: string,
+): Promise<void> {
+  const deadline = Date.now() + 1_000;
+  while (!repl.text.includes(expected)) {
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out waiting for REPL output: ${expected}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 afterEach(async () => {
   for (const repl of openRepls.splice(0)) repl.close();
   await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true })));
@@ -161,7 +174,7 @@ describe("KiraRepl", () => {
     const repl = startRepl(dependencies);
 
     repl.input.write("/status\n");
-    await flush();
+    await waitForOutput(repl, "Session: none");
 
     expect(repl.text).toContain("Session: none");
     expect(repl.text).toContain("Task: idle");
