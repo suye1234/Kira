@@ -11,6 +11,13 @@ import {
 } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
+import {
+  TaskBriefSchema,
+  WorkerResultSchema,
+  type TaskBrief,
+  type VerificationResult,
+  type WorkerResult,
+} from "./protocol.js";
 
 export type KiraSessionStatus =
   | "idle"
@@ -32,6 +39,24 @@ export interface KiraSession {
   currentTaskId?: string;
   status: KiraSessionStatus;
   turns: KiraSessionTurn[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type KiraTaskStatus = "working" | "completed" | "failed" | "needs_input";
+
+export interface KiraTaskEvidence {
+  changedPaths: string[];
+  diffCheckPassed?: boolean;
+  workerStatus?: WorkerResult["status"];
+  verification: VerificationResult[];
+}
+
+export interface KiraTaskRecord {
+  id: string;
+  taskBrief: TaskBrief;
+  status: KiraTaskStatus;
+  evidence?: KiraTaskEvidence;
   createdAt: string;
   updatedAt: string;
 }
@@ -69,6 +94,31 @@ const KiraSessionSchema = z.strictObject({
       createdAt: z.string(),
     }),
   ),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+const KiraTaskEvidenceSchema = z.strictObject({
+  changedPaths: z.array(z.string()),
+  diffCheckPassed: z.boolean().optional(),
+  workerStatus: WorkerResultSchema.options[0].shape.status
+    .or(WorkerResultSchema.options[1].shape.status)
+    .or(WorkerResultSchema.options[2].shape.status)
+    .optional(),
+  verification: z.array(
+    z.strictObject({
+      command: z.string(),
+      passed: z.boolean(),
+      output: z.string(),
+    }),
+  ),
+});
+
+const KiraTaskRecordSchema = z.strictObject({
+  id: z.string().regex(SessionIdPattern),
+  taskBrief: TaskBriefSchema,
+  status: z.enum(["working", "completed", "failed", "needs_input"]),
+  evidence: KiraTaskEvidenceSchema.optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -221,12 +271,43 @@ export class SessionStore {
     }
   }
 
+  async saveTask(sessionId: string, task: KiraTaskRecord): Promise<void> {
+    this.validateSessionId(sessionId);
+    this.validateSessionId(task.id);
+    const path = this.taskPath(sessionId, task.id);
+    const persistedTask: KiraTaskRecord = {
+      ...task,
+      taskBrief: { ...task.taskBrief, context: [...task.taskBrief.context], constraints: [...task.taskBrief.constraints], acceptanceCriteria: [...task.taskBrief.acceptanceCriteria], verificationCommands: [...task.taskBrief.verificationCommands] },
+      ...(task.evidence === undefined
+        ? {}
+        : {
+            evidence: {
+              ...task.evidence,
+              changedPaths: [...task.evidence.changedPaths],
+              verification: task.evidence.verification.map((entry) => ({ ...entry })),
+            },
+          }),
+      updatedAt: new Date().toISOString(),
+    };
+
+    try {
+      KiraTaskRecordSchema.parse(persistedTask);
+      await atomicWrite(path, `${JSON.stringify(persistedTask, undefined, 2)}\n`);
+    } catch (error) {
+      throw this.wrap("save task", path, error, sessionId);
+    }
+  }
+
   private sessionDirectory(id: string): string {
     return join(this.sessionsRoot, id);
   }
 
   private sessionPath(id: string): string {
     return join(this.sessionDirectory(id), "session.json");
+  }
+
+  private taskPath(sessionId: string, taskId: string): string {
+    return join(this.sessionDirectory(sessionId), "tasks", `${taskId}.json`);
   }
 
   private validateSessionId(id: string): void {

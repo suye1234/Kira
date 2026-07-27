@@ -5,11 +5,13 @@ import type {
   WorkspaceSnapshot,
 } from "./git/workspace-inspector.js";
 import type { Reasoner, Worker } from "./roles.js";
-import type { TaskBrief } from "./protocol.js";
+import type { TaskBrief, WorkerResult } from "./protocol.js";
 import {
   SessionStore,
   SessionStoreError,
   type KiraSession,
+  type KiraTaskEvidence,
+  type KiraTaskRecord,
 } from "./session-store.js";
 
 export interface WorkspaceInspectorLike {
@@ -157,19 +159,32 @@ export class KiraRuntime {
         workspaceWrite: true as const,
       },
     };
+    const now = new Date().toISOString();
+    const taskRecord: KiraTaskRecord = {
+      id: task.context.taskId,
+      taskBrief,
+      status: "working",
+      createdAt: now,
+      updatedAt: now,
+    };
     const working = {
       ...session,
       status: "working" as const,
       currentTaskId: task.context.taskId,
     };
     await this.sessionStore.save(working);
+    await this.sessionStore.saveTask(session.id, taskRecord);
 
-    let result;
+    let result: WorkerResult;
     let baseline: WorkspaceSnapshot;
     try {
       baseline = await inspector.captureBaseline();
       result = await this.worker.execute(task);
     } catch {
+      await this.saveTaskResult(session.id, taskRecord, "failed", {
+        changedPaths: [],
+        verification: [],
+      });
       return this.persistResponse(
         this.clearCurrentTask(working),
         WorkerFailureResponse,
@@ -187,6 +202,11 @@ export class KiraRuntime {
       comparison = await inspector.compare(baseline);
       diffCheck = await inspector.diffCheck();
     } catch {
+      await this.saveTaskResult(session.id, taskRecord, "failed", {
+        changedPaths: [],
+        workerStatus: result.status,
+        verification: result.verification,
+      });
       return this.persistResponse(
         this.clearCurrentTask(verifying),
         WorkerFailureResponse,
@@ -197,6 +217,12 @@ export class KiraRuntime {
 
     const changedPaths = comparison.newlyChangedPaths;
     if (result.status === "needs_input") {
+      await this.saveTaskResult(
+        session.id,
+        taskRecord,
+        "needs_input",
+        this.taskEvidence(changedPaths, result, diffCheck),
+      );
       const response = `I need your input before continuing: ${result.question}`;
       return this.persistResponse(
         this.clearCurrentTask(verifying),
@@ -210,6 +236,12 @@ export class KiraRuntime {
       changedPaths.length === 0 ||
       !diffCheck.passed
     ) {
+      await this.saveTaskResult(
+        session.id,
+        taskRecord,
+        "failed",
+        this.taskEvidence(changedPaths, result, diffCheck),
+      );
       return this.persistResponse(
         this.clearCurrentTask(verifying),
         result.status === "completed" && changedPaths.length === 0
@@ -228,6 +260,12 @@ export class KiraRuntime {
         result,
         workspace: comparison.current,
       });
+      await this.saveTaskResult(
+        session.id,
+        taskRecord,
+        "completed",
+        this.taskEvidence(changedPaths, result, diffCheck),
+      );
       return this.persistResponse(
         this.withReasonerThreadId(this.clearCurrentTask(verifying)),
         response,
@@ -235,6 +273,12 @@ export class KiraRuntime {
         { outcome: "completed", changedPaths },
       );
     } catch {
+      await this.saveTaskResult(
+        session.id,
+        taskRecord,
+        "failed",
+        this.taskEvidence(changedPaths, result, diffCheck),
+      );
       return this.persistResponse(
         this.clearCurrentTask(verifying),
         WorkerFailureResponse,
@@ -252,5 +296,31 @@ export class KiraRuntime {
   private withReasonerThreadId(session: KiraSession): KiraSession {
     const threadId = (this.reasoner as Reasoner & ThreadAwareReasoner).threadId;
     return typeof threadId === "string" ? { ...session, reasonerThreadId: threadId } : session;
+  }
+
+  private taskEvidence(
+    changedPaths: string[],
+    result: WorkerResult,
+    diffCheck: DiffCheckResult,
+  ): KiraTaskEvidence {
+    return {
+      changedPaths: [...changedPaths],
+      diffCheckPassed: diffCheck.passed,
+      workerStatus: result.status,
+      verification: result.verification.map((entry) => ({ ...entry })),
+    };
+  }
+
+  private saveTaskResult(
+    sessionId: string,
+    task: KiraTaskRecord,
+    status: KiraTaskRecord["status"],
+    evidence: KiraTaskEvidence,
+  ): Promise<void> {
+    return this.sessionStore.saveTask(sessionId, {
+      ...task,
+      status,
+      evidence,
+    });
   }
 }

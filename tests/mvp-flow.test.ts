@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, readFile, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,6 +61,15 @@ describe("Kira self-hosting MVP flow", () => {
     const result = await runtime.handleUserMessage("Please add /status to Kira.");
     const saved = await store.load(result.sessionId);
     const current = await store.loadCurrent();
+    const taskFiles = await readdir(
+      join(project, ".kira", "sessions", result.sessionId, "tasks"),
+    );
+    const recordedTask = JSON.parse(
+      await readFile(
+        join(project, ".kira", "sessions", result.sessionId, "tasks", taskFiles[0] ?? ""),
+        "utf8",
+      ),
+    ) as Record<string, unknown>;
     const invocations = (await readFile(invocationLog, "utf8"))
       .trim()
       .split("\n")
@@ -84,6 +93,18 @@ describe("Kira self-hosting MVP flow", () => {
     });
     expect(current.id).toBe(result.sessionId);
     expect(saved.currentTaskId).toBeUndefined();
+    expect(taskFiles).toHaveLength(1);
+    expect(recordedTask).toMatchObject({
+      taskBrief: { title: "Add /status command" },
+      status: "completed",
+      evidence: {
+        changedPaths: ["src/status-command.ts"],
+        diffCheckPassed: true,
+        workerStatus: "completed",
+        verification: [{ command: "npm test", passed: true }],
+      },
+    });
+    expect(recordedTask.id).toEqual(expect.any(String));
     expect(saved.turns.map((turn) => [turn.role, turn.text])).toEqual([
       ["user", "Please add /status to Kira."],
       ["kira", "I added /status and verified the workspace diff."],
