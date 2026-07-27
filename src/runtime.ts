@@ -34,6 +34,10 @@ export interface RuntimeResponse {
   question?: string;
 }
 
+interface ThreadAwareReasoner {
+  readonly threadId?: string;
+}
+
 const AdapterFailureResponse = "I couldn't complete that step. Please try again.";
 const InconsistentWorkerResponse =
   "The coding worker reported completion, but I found no new workspace changes. I left the workspace untouched so we can inspect it in the next turn.";
@@ -101,6 +105,8 @@ export class KiraRuntime {
         workspace: cloneWorkspaceSnapshot(reasonerWorkspace),
         permissions: { workspaceWrite: false },
       });
+      session = this.withReasonerThreadId(session);
+      await this.sessionStore.save(session);
 
       switch (decision.action) {
         case "respond":
@@ -223,7 +229,7 @@ export class KiraRuntime {
         workspace: comparison.current,
       });
       return this.persistResponse(
-        this.clearCurrentTask(verifying),
+        this.withReasonerThreadId(this.clearCurrentTask(verifying)),
         response,
         "idle",
         { outcome: "completed", changedPaths },
@@ -241,5 +247,10 @@ export class KiraRuntime {
   private clearCurrentTask(session: KiraSession): KiraSession {
     const { currentTaskId: _currentTaskId, ...withoutTask } = session;
     return withoutTask;
+  }
+
+  private withReasonerThreadId(session: KiraSession): KiraSession {
+    const threadId = (this.reasoner as Reasoner & ThreadAwareReasoner).threadId;
+    return typeof threadId === "string" ? { ...session, reasonerThreadId: threadId } : session;
   }
 }
