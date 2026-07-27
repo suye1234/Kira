@@ -318,7 +318,13 @@ describe("KiraRuntime", () => {
     const result = await runtime.handleUserMessage("Add /status.");
     const saved = await store.load(result.sessionId);
 
-    expect(events).toEqual(["baseline", "worker", "compare", "diff-check"]);
+    expect(events).toEqual([
+      "baseline",
+      "baseline",
+      "worker",
+      "compare",
+      "diff-check",
+    ]);
     expect(taskId).toMatch(/^[0-9a-f-]{36}$/i);
     expect(result).toMatchObject({
       response: "The status command is ready.",
@@ -326,6 +332,135 @@ describe("KiraRuntime", () => {
     });
     expect(saved.status).toBe("idle");
     expect(saved.currentTaskId).toBeUndefined();
+  });
+
+  it("captures a fresh baseline immediately before work so intervening changes are not attributed to the worker", async () => {
+    const projectRoot = await makeProjectRoot();
+    const events: string[] = [];
+    const beforeReasoning: WorkspaceSnapshot = {
+      clean: true,
+      changedPaths: [],
+      files: [],
+    };
+    const beforeWork: WorkspaceSnapshot = {
+      clean: false,
+      changedPaths: ["src/intervening.ts"],
+      files: [],
+    };
+    const reasoner: Reasoner = {
+      async decide() {
+        events.push("reasoner");
+        return delegateDecision();
+      },
+      async summarize() {
+        return "The worker change is ready.";
+      },
+    };
+    const worker: Worker = {
+      async execute() {
+        events.push("worker");
+        return completedWorkerResult();
+      },
+    };
+    let captureCount = 0;
+    const inspector = {
+      async captureBaseline() {
+        captureCount += 1;
+        events.push(`baseline-${captureCount}`);
+        return captureCount === 1 ? beforeReasoning : beforeWork;
+      },
+      async compare(baseline: WorkspaceSnapshot) {
+        events.push("compare");
+        expect(baseline).toBe(beforeWork);
+        return {
+          baseline,
+          current: {
+            clean: false,
+            changedPaths: ["src/intervening.ts", "src/worker.ts"],
+            files: [],
+          },
+          preExistingPaths: ["src/intervening.ts"],
+          newlyChangedPaths: ["src/worker.ts"],
+        };
+      },
+      async diffCheck() {
+        return cleanDiff;
+      },
+    };
+    const { runtime } = createRuntime(projectRoot, reasoner, worker, inspector);
+
+    const result = await runtime.handleUserMessage("Implement it.");
+
+    expect(events).toEqual([
+      "baseline-1",
+      "reasoner",
+      "baseline-2",
+      "worker",
+      "compare",
+    ]);
+    expect(result.changedPaths).toEqual(["src/worker.ts"]);
+  });
+
+  it("does not allow a reasoner to mutate the workspace snapshot used as evidence", async () => {
+    const projectRoot = await makeProjectRoot();
+    const sharedSnapshot: WorkspaceSnapshot = {
+      clean: false,
+      changedPaths: ["src/existing.ts"],
+      files: [
+        {
+          path: "src/existing.ts",
+          originalPath: "src/old.ts",
+          indexStatus: "M",
+          worktreeStatus: " ",
+          kind: "modified",
+        },
+      ],
+    };
+    const reasoner: Reasoner = {
+      async decide(context) {
+        context.workspace.changedPaths[0] = "tampered.ts";
+        context.workspace.files[0]!.path = "tampered.ts";
+        context.workspace.files[0]!.originalPath = "tampered-old.ts";
+        return delegateDecision();
+      },
+      async summarize() {
+        return "The worker change is ready.";
+      },
+    };
+    const worker: Worker = {
+      async execute() {
+        return completedWorkerResult();
+      },
+    };
+    const inspector = {
+      async captureBaseline() {
+        return sharedSnapshot;
+      },
+      async compare(baseline: WorkspaceSnapshot) {
+        expect(baseline).toEqual({
+          clean: false,
+          changedPaths: ["src/existing.ts"],
+          files: [
+            {
+              path: "src/existing.ts",
+              originalPath: "src/old.ts",
+              indexStatus: "M",
+              worktreeStatus: " ",
+              kind: "modified",
+            },
+          ],
+        });
+        return comparisonWith(["src/worker.ts"]);
+      },
+      async diffCheck() {
+        return cleanDiff;
+      },
+    };
+    const { runtime } = createRuntime(projectRoot, reasoner, worker, inspector);
+
+    const result = await runtime.handleUserMessage("Implement it.");
+
+    expect(result.outcome).toBe("completed");
   });
 
   it("marks a completed worker with no new paths as inconsistent without announcing success", async () => {
@@ -368,9 +503,10 @@ describe("KiraRuntime", () => {
         risks: [],
         question: "Which command name should I use?",
       },
+      "needs_input",
     ],
-    ["failed", { ...completedWorkerResult(), status: "failed" as const }],
-  ])("preserves workspace changes and fails when the worker %s", async (_label, workerResult) => {
+    ["failed", { ...completedWorkerResult(), status: "failed" as const }, "failed"],
+  ])("preserves workspace changes and fails when the worker %s", async (_label, workerResult, outcome) => {
     const projectRoot = await makeProjectRoot();
     let resetCalls = 0;
     const reasoner: Reasoner = {
@@ -405,10 +541,46 @@ describe("KiraRuntime", () => {
     const result = await runtime.handleUserMessage("Implement it.");
     const saved = await new SessionStore(projectRoot).load(result.sessionId);
 
-    expect(result).toMatchObject({ outcome: "failed", changedPaths: ["src/partial.ts"] });
+    expect(result).toMatchObject({ outcome, changedPaths: ["src/partial.ts"] });
     expect(saved.status).toBe("failed");
     expect(saved.currentTaskId).toBeUndefined();
     expect(resetCalls).toBe(0);
+  });
+
+  it("returns and persists a worker input question for the next user turn", async () => {
+    const projectRoot = await makeProjectRoot();
+    const question = "Which command name should I use?";
+    const reasoner: Reasoner = {
+      async decide() {
+        return delegateDecision();
+      },
+      async summarize() {
+        return "unexpected success";
+      },
+    };
+    const worker: Worker = {
+      async execute() {
+        return {
+          status: "needs_input",
+          summary: "Need a name.",
+          changedFiles: [],
+          verification: [],
+          risks: [],
+          question,
+        };
+      },
+    };
+    const { runtime } = createRuntime(projectRoot, reasoner, worker);
+
+    const result = await runtime.handleUserMessage("Implement it.");
+    const saved = await new SessionStore(projectRoot).load(result.sessionId);
+
+    expect(result).toMatchObject({
+      outcome: "needs_input",
+      question,
+    });
+    expect(result.response).toContain(question);
+    expect(saved.turns.at(-1)).toMatchObject({ role: "kira", text: result.response });
   });
 });
 

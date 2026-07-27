@@ -29,8 +29,9 @@ export interface KiraRuntimeOptions {
 export interface RuntimeResponse {
   sessionId: string;
   response: string;
-  outcome?: "completed" | "failed";
+  outcome?: "completed" | "failed" | "needs_input";
   changedPaths?: string[];
+  question?: string;
 }
 
 const AdapterFailureResponse = "I couldn't complete that step. Please try again.";
@@ -59,6 +60,14 @@ function isMissingCurrentSession(error: unknown): boolean {
   return error.operation === "load current session" && cause?.code === "ENOENT";
 }
 
+function cloneWorkspaceSnapshot(snapshot: WorkspaceSnapshot): WorkspaceSnapshot {
+  return {
+    ...snapshot,
+    changedPaths: [...snapshot.changedPaths],
+    files: snapshot.files.map((file) => ({ ...file })),
+  };
+}
+
 export class KiraRuntime {
   private readonly projectPath: string;
   private readonly sessionStore: SessionStore;
@@ -66,8 +75,6 @@ export class KiraRuntime {
     projectPath: string,
   ) => WorkspaceInspectorLike;
   private readonly reasoner: Reasoner;
-  // The worker is intentionally retained here: later runtime decisions will use it
-  // for delegation, while this first slice deliberately allows no delegation.
   private readonly worker: Worker;
 
   constructor(options: KiraRuntimeOptions) {
@@ -85,13 +92,13 @@ export class KiraRuntime {
 
     try {
       const inspector = this.createWorkspaceInspector(this.projectPath);
-      const workspace = await inspector.captureBaseline();
+      const reasonerWorkspace = await inspector.captureBaseline();
       const decision = await this.reasoner.decide({
         sessionId: session.id,
         projectPath: this.projectPath,
         userMessage,
         recentTurns: session.turns.map((turn) => ({ ...turn })),
-        workspace,
+        workspace: cloneWorkspaceSnapshot(reasonerWorkspace),
         permissions: { workspaceWrite: false },
       });
 
@@ -101,7 +108,7 @@ export class KiraRuntime {
         case "ask_user":
           return this.persistResponse(session, decision.question, "idle");
         case "delegate":
-          return this.delegate(session, decision.taskBrief, workspace, inspector);
+          return this.delegate(session, decision.taskBrief, inspector);
       }
     } catch {
       return this.persistResponse(session, AdapterFailureResponse, "failed");
@@ -133,7 +140,6 @@ export class KiraRuntime {
   private async delegate(
     session: KiraSession,
     taskBrief: TaskBrief,
-    baseline: WorkspaceSnapshot,
     inspector: WorkspaceInspectorLike,
   ): Promise<RuntimeResponse> {
     const task = {
@@ -153,7 +159,9 @@ export class KiraRuntime {
     await this.sessionStore.save(working);
 
     let result;
+    let baseline: WorkspaceSnapshot;
     try {
+      baseline = await inspector.captureBaseline();
       result = await this.worker.execute(task);
     } catch {
       return this.persistResponse(
@@ -182,6 +190,15 @@ export class KiraRuntime {
     }
 
     const changedPaths = comparison.newlyChangedPaths;
+    if (result.status === "needs_input") {
+      const response = `I need your input before continuing: ${result.question}`;
+      return this.persistResponse(
+        this.clearCurrentTask(verifying),
+        response,
+        "failed",
+        { outcome: "needs_input", changedPaths, question: result.question },
+      );
+    }
     if (
       result.status !== "completed" ||
       changedPaths.length === 0 ||
