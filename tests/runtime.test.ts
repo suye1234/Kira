@@ -8,6 +8,7 @@ import type {
   WorkspaceSnapshot,
 } from "../src/git/workspace-inspector.js";
 import type { Reasoner, Worker } from "../src/roles.js";
+import type { CommandResult, CommandRunner } from "../src/process.js";
 import { KiraRuntime } from "../src/runtime.js";
 import { SessionStore } from "../src/session-store.js";
 
@@ -81,6 +82,7 @@ function createRuntime(
     compare(baseline: WorkspaceSnapshot): Promise<WorkspaceComparison>;
     diffCheck(): Promise<DiffCheckResult>;
   },
+  verificationRunner?: CommandRunner,
 ) {
   let captureCalls = 0;
   const sessionStore = new SessionStore(projectRoot);
@@ -102,9 +104,30 @@ function createRuntime(
       },
     reasoner,
     worker,
+    ...(verificationRunner === undefined ? {} : { verificationRunner }),
   });
 
   return { runtime, worker, sessionStore, captureCalls: () => captureCalls };
+}
+
+function commandResult(
+  command: string,
+  args: string[],
+  overrides: Partial<CommandResult> = {},
+): CommandResult {
+  return {
+    command,
+    args,
+    exitCode: 0,
+    signal: null,
+    stdout: "",
+    stderr: "",
+    stdoutTruncated: false,
+    stderrTruncated: false,
+    timedOut: false,
+    durationMs: 1,
+    ...overrides,
+  };
 }
 
 async function recordedTask(projectRoot: string, sessionId: string): Promise<Record<string, unknown>> {
@@ -197,6 +220,33 @@ describe("KiraRuntime", () => {
       { role: "kira", text: "Which command name should I use?" },
     ]);
     expect(worker.executeCalls).toBe(0);
+  });
+
+  it("restores the persisted reasoner thread before deciding after a process restart", async () => {
+    const projectRoot = await makeProjectRoot();
+    const store = new SessionStore(projectRoot);
+    const current = await store.create(projectRoot);
+    await store.save({ ...current, reasonerThreadId: "reasoner-thread-from-prior-process" });
+    const restoredThreadIds: string[] = [];
+    const reasoner: Reasoner & { restoreThreadId(threadId: string): void } = {
+      restoreThreadId(threadId) {
+        restoredThreadIds.push(threadId);
+      },
+      async decide() {
+        return { action: "respond", response: "Continuing the same conversation." };
+      },
+      async summarize() {
+        return "unused";
+      },
+    };
+    const { runtime } = createRuntime(projectRoot, reasoner);
+
+    await expect(runtime.handleUserMessage("Continue.")).resolves.toMatchObject({
+      sessionId: current.id,
+      response: "Continuing the same conversation.",
+    });
+
+    expect(restoredThreadIds).toEqual(["reasoner-thread-from-prior-process"]);
   });
 
   it("does not let a reasoner mutate persisted conversation history", async () => {
@@ -320,7 +370,12 @@ describe("KiraRuntime", () => {
         return cleanDiff;
       },
     };
-    const { runtime } = createRuntime(projectRoot, reasoner, worker, inspector);
+    const verificationRunner: CommandRunner = {
+      async run(command, args) {
+        return commandResult(command, args);
+      },
+    };
+    const { runtime } = createRuntime(projectRoot, reasoner, worker, inspector, verificationRunner);
 
     const result = await runtime.handleUserMessage("Add /status.");
     const saved = await store.load(result.sessionId);
@@ -339,6 +394,84 @@ describe("KiraRuntime", () => {
     });
     expect(saved.status).toBe("idle");
     expect(saved.currentTaskId).toBeUndefined();
+  });
+
+  it("independently runs each safe verification command and records its result", async () => {
+    const projectRoot = await makeProjectRoot();
+    const calls: Array<{ command: string; args: string[]; cwd: string }> = [];
+    const runner: CommandRunner = {
+      async run(command, args, options) {
+        calls.push({ command, args, cwd: options.cwd });
+        return commandResult(command, args, { stdout: "all tests passed" });
+      },
+    };
+    const reasoner: Reasoner = {
+      async decide() {
+        return {
+          ...delegateDecision(),
+          taskBrief: { ...delegateDecision().taskBrief, verificationCommands: ["npm test", "git diff --check"] },
+        };
+      },
+      async summarize() { return "Verified."; },
+    };
+    const inspector = { async captureBaseline() { return workspace; }, async compare() { return comparisonWith(["src/task.ts"]); }, async diffCheck() { return cleanDiff; } };
+    const { runtime } = createRuntime(projectRoot, reasoner, createWorker(), inspector, runner);
+
+    const result = await runtime.handleUserMessage("Implement it.");
+    const task = await recordedTask(projectRoot, result.sessionId);
+
+    expect(result.outcome).toBe("completed");
+    expect(calls).toEqual([
+      { command: "npm", args: ["test"], cwd: projectRoot },
+      { command: "git", args: ["diff", "--check"], cwd: projectRoot },
+    ]);
+    expect(task).toMatchObject({ evidence: { verification: [
+      { command: "npm test", passed: true, output: "all tests passed" },
+      { command: "git diff --check", passed: true, output: "all tests passed" },
+    ] } });
+  });
+
+  it("fails a delegated task when independently-run verification fails", async () => {
+    const projectRoot = await makeProjectRoot();
+    const runner: CommandRunner = {
+      async run(command, args) {
+        return commandResult(command, args, { exitCode: 1, stderr: "one test failed" });
+      },
+    };
+    const reasoner: Reasoner = {
+      async decide() { return { ...delegateDecision(), taskBrief: { ...delegateDecision().taskBrief, verificationCommands: ["npm test"] } }; },
+      async summarize() { return "must not summarize"; },
+    };
+    const inspector = { async captureBaseline() { return workspace; }, async compare() { return comparisonWith(["src/task.ts"]); }, async diffCheck() { return cleanDiff; } };
+    const { runtime } = createRuntime(projectRoot, reasoner, createWorker(), inspector, runner);
+
+    const result = await runtime.handleUserMessage("Implement it.");
+    const task = await recordedTask(projectRoot, result.sessionId);
+
+    expect(result.outcome).toBe("failed");
+    expect(task).toMatchObject({ status: "failed", evidence: { verification: [
+      { command: "npm test", passed: false, output: "one test failed" },
+    ] } });
+  });
+
+  it.each([
+    ["high risk", { ...delegateDecision().taskBrief, riskLevel: "high" as const }],
+    ["commit", { ...delegateDecision().taskBrief, verificationCommands: ["git commit -m nope"] }],
+    ["shell syntax", { ...delegateDecision().taskBrief, verificationCommands: ["npm test && git push"] }],
+    ["credential", { ...delegateDecision().taskBrief, goal: "Use the API_TOKEN to publish." }],
+  ])("asks the user rather than delegating an unsafe task brief: %s", async (_label, taskBrief) => {
+    const projectRoot = await makeProjectRoot();
+    const reasoner: Reasoner = {
+      async decide() { return { action: "delegate", response: "unsafe", taskBrief }; },
+      async summarize() { return "unused"; },
+    };
+    const { runtime, worker } = createRuntime(projectRoot, reasoner);
+
+    const result = await runtime.handleUserMessage("Do it.");
+
+    expect(result.outcome).toBe("needs_input");
+    expect(result.response).toContain("approval");
+    expect(worker.executeCalls).toBe(0);
   });
 
   it("captures a fresh baseline immediately before work so intervening changes are not attributed to the worker", async () => {
