@@ -61,7 +61,7 @@ export async function createKiraRepl(
   });
 }
 
-async function main(): Promise<void> {
+export async function main(): Promise<void> {
   const repl = await createKiraRepl();
   await repl.start();
 }

@@ -1,5 +1,8 @@
 import { PassThrough } from "node:stream";
 import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceSnapshot } from "../src/git/workspace-inspector.js";
 import type { RuntimeResponse } from "../src/runtime.js";
@@ -7,8 +10,10 @@ import {
   KiraRepl,
   type ReplDependencies,
 } from "../src/repl.js";
+import { SessionStore } from "../src/session-store.js";
 
 const openRepls: KiraRepl[] = [];
+const temporaryRoots: string[] = [];
 
 function makeDependencies(overrides: Partial<ReplDependencies> = {}): ReplDependencies & {
   handleUserMessage: ReturnType<typeof vi.fn>;
@@ -59,6 +64,7 @@ async function flush(): Promise<void> {
 
 afterEach(async () => {
   for (const repl of openRepls.splice(0)) repl.close();
+  await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true })));
 });
 
 describe("KiraRepl", () => {
@@ -136,6 +142,22 @@ describe("KiraRepl", () => {
     const dependencies = makeDependencies();
     const missing = Object.assign(new Error("not found"), { code: "ENOENT" });
     dependencies.loadCurrent.mockRejectedValue(missing);
+    const repl = startRepl(dependencies);
+
+    repl.input.write("/status\n");
+    await flush();
+
+    expect(repl.text).toContain("Session: none");
+    expect(repl.text).toContain("Task: idle");
+  });
+
+  it("shows no session for a fresh real SessionStore project", async () => {
+    const projectPath = await mkdtemp(join(tmpdir(), "kira-repl-session-"));
+    temporaryRoots.push(projectPath);
+    const dependencies = makeDependencies({
+      projectPath,
+      sessionStore: new SessionStore(projectPath),
+    });
     const repl = startRepl(dependencies);
 
     repl.input.write("/status\n");

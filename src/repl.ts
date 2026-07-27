@@ -3,6 +3,7 @@ import { once } from "node:events";
 import type { Readable, Writable } from "node:stream";
 import type { WorkspaceSnapshot } from "./git/workspace-inspector.js";
 import type { RuntimeResponse } from "./runtime.js";
+import { SessionStoreError } from "./session-store.js";
 
 export interface RoleAvailability {
   name: string;
@@ -141,6 +142,10 @@ export class KiraRepl {
   }
 
   private isMissingSession(error: unknown): boolean {
+    if (error instanceof SessionStoreError) {
+      const cause = error.cause as NodeJS.ErrnoException | undefined;
+      return error.operation === "load current session" && cause?.code === "ENOENT";
+    }
     const nodeError = error as NodeJS.ErrnoException | undefined;
     return nodeError?.code === "ENOENT";
   }
