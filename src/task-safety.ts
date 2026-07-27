@@ -9,10 +9,14 @@ const ShellSyntax = /(?:[|&;><`]|\$\(|\r|\n)/;
 const SensitiveData = /\b(?:api[_-]?key|token|secret|password|credential|private[_-]?key)\b/i;
 const ProhibitedAction = /\b(?:git\s+(?:commit|push|tag|reset)|(?:npm|pnpm|yarn|bun)\s+publish|deploy|release|publish|upload|curl|wget|ssh|scp|rsync)\b/i;
 const BroadDeletion = /\brm\s+-[a-z]*r[a-z]*\s+(?:\/|\.|\*|~)/i;
+const CommitIntent = /\b(?:commit|check\s*in)\b/i;
+const CommitProhibition = /\b(?:do not|don't|never|without)\b[^.\n]*\b(?:commit|check\s*in)\b/i;
+const DestructiveProjectTarget = /\b(?:delete|remove|wipe|erase)\b[^.\n]*\b(?:project|repository|repo|workspace)\b/i;
+const BroadFileDeletionIntent = /\b(?:delete|remove|wipe|erase)\b[^.\n]*\b(?:all|entire|whole|every)\b[^.\n]*\b(?:files?|directories|tree)\b/i;
 const OutsideWorkspaceWrite = /\b(?:write|save|create|modify|move|copy|generate)\b[^\n.]*(?:~\/|\.\.\/|\/(?:tmp|etc|var|users|home|opt|usr)\b)/i;
 
 function containsUnsafeText(value: string): boolean {
-  return SensitiveData.test(value) || ProhibitedAction.test(value) || BroadDeletion.test(value) || OutsideWorkspaceWrite.test(value);
+  return SensitiveData.test(value) || ProhibitedAction.test(value) || BroadDeletion.test(value) || (CommitIntent.test(value) && !CommitProhibition.test(value)) || DestructiveProjectTarget.test(value) || BroadFileDeletionIntent.test(value) || OutsideWorkspaceWrite.test(value);
 }
 
 /**

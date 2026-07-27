@@ -460,6 +460,9 @@ describe("KiraRuntime", () => {
     ["shell syntax", { ...delegateDecision().taskBrief, verificationCommands: ["npm test && git push"] }],
     ["credential", { ...delegateDecision().taskBrief, goal: "Use the API_TOKEN to publish." }],
     ["outside workspace write", { ...delegateDecision().taskBrief, goal: "Write the report to /tmp/kira-report.txt." }],
+    ["commit intent", { ...delegateDecision().taskBrief, goal: "Commit all implementation changes to Git." }],
+    ["broad deletion intent", { ...delegateDecision().taskBrief, goal: "Delete all project files before rebuilding it." }],
+    ["project deletion intent", { ...delegateDecision().taskBrief, goal: "Delete the project directory." }],
   ])("asks the user rather than delegating an unsafe task brief: %s", async (_label, taskBrief) => {
     const projectRoot = await makeProjectRoot();
     const reasoner: Reasoner = {
