@@ -92,6 +92,22 @@ function expectKeywordAbsent(schema: unknown, keyword: string): void {
   }
 }
 
+function expectConstPropertiesToDeclareType(schema: unknown): void {
+  if (Array.isArray(schema)) {
+    for (const item of schema) expectConstPropertiesToDeclareType(item);
+    return;
+  }
+  if (schema === null || typeof schema !== "object") return;
+
+  const object = schema as Record<string, unknown>;
+  if ("const" in object) {
+    expect(object.type).toBe("string");
+  }
+  for (const value of Object.values(object)) {
+    expectConstPropertiesToDeclareType(value);
+  }
+}
+
 describe("TaskBriefSchema", () => {
   it("rejects empty acceptance criteria", () => {
     expect(() =>
@@ -234,6 +250,7 @@ describe("Codex JSON schemas", () => {
       ),
     ).toEqual(["respond", "ask_user", "delegate"]);
     expectObjectsToBeStrict(DecisionJsonSchema);
+    expectConstPropertiesToDeclareType(DecisionJsonSchema);
     expectKeywordAbsent(DecisionJsonSchema, "oneOf");
     expectKeywordAbsent(DecisionJsonSchema, "$ref");
   });
@@ -258,6 +275,7 @@ describe("Codex JSON schemas", () => {
       schema.properties.result.anyOf[0]?.required,
     ).not.toContain("question");
     expectObjectsToBeStrict(WorkerResultJsonSchema);
+    expectConstPropertiesToDeclareType(WorkerResultJsonSchema);
     expectKeywordAbsent(WorkerResultJsonSchema, "oneOf");
     expectKeywordAbsent(WorkerResultJsonSchema, "$ref");
   });

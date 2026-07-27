@@ -140,6 +140,7 @@ export const DecisionJsonSchema = {
           additionalProperties: false,
           properties: {
             action: {
+              type: "string",
               const: "respond",
             },
             response: nonEmptyStringSchema,
@@ -151,6 +152,7 @@ export const DecisionJsonSchema = {
           additionalProperties: false,
           properties: {
             action: {
+              type: "string",
               const: "ask_user",
             },
             question: nonEmptyStringSchema,
@@ -163,6 +165,7 @@ export const DecisionJsonSchema = {
           additionalProperties: false,
           properties: {
             action: {
+              type: "string",
               const: "delegate",
             },
             response: nonEmptyStringSchema,
@@ -218,6 +221,7 @@ export const WorkerResultJsonSchema = {
           additionalProperties: false,
           properties: {
             status: {
+              type: "string",
               const: "completed",
             },
             ...commonWorkerResultJsonProperties,
@@ -229,6 +233,7 @@ export const WorkerResultJsonSchema = {
           additionalProperties: false,
           properties: {
             status: {
+              type: "string",
               const: "failed",
             },
             ...commonWorkerResultJsonProperties,
@@ -240,6 +245,7 @@ export const WorkerResultJsonSchema = {
           additionalProperties: false,
           properties: {
             status: {
+              type: "string",
               const: "needs_input",
             },
             ...commonWorkerResultJsonProperties,
