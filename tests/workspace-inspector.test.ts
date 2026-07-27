@@ -165,6 +165,17 @@ describe("WorkspaceInspector", () => {
     ]);
   });
 
+  it("excludes Kira-owned state from workspace evidence", async () => {
+    const cwd = await makeRepository();
+    await mkdir(join(cwd, ".kira", "sessions"), { recursive: true });
+    await writeFile(join(cwd, ".kira", "sessions", "state.json"), "{}\n", "utf8");
+    await writeFile(join(cwd, "user-change.txt"), "changed\n", "utf8");
+
+    const baseline = await new WorkspaceInspector(cwd).captureBaseline();
+
+    expect(baseline.changedPaths).toEqual(["user-change.txt"]);
+  });
+
   it("separates paths newly changed after the baseline from pre-existing paths", async () => {
     const cwd = await makeRepository();
     await writeFile(join(cwd, "tracked.txt"), "pre-existing\n", "utf8");
@@ -563,6 +574,39 @@ describe("NodeCommandRunner", () => {
     expect(result.exitCode).toBeNull();
     expect(result.signal).toMatch(/^SIG/);
   });
+
+  it.runIf(process.platform !== "win32")(
+    "terminates an aborted process group without marking it as timed out",
+    async () => {
+      const cwd = await makeTemporaryRoot();
+      const ready = join(cwd, "abort-ready");
+      const heartbeat = join(cwd, "abort-heartbeat");
+      const runner = new NodeCommandRunner({ killGraceMs: 25 });
+      const controller = new AbortController();
+      const childCode =
+        "const fs=require('node:fs'); fs.writeFileSync(process.argv[1], 'ready');" +
+        "setInterval(() => fs.appendFileSync(process.argv[2], 'x'), 10);";
+      const parentCode =
+        "const {spawn}=require('node:child_process');" +
+        "spawn(process.execPath,['-e',process.argv[1],process.argv[2],process.argv[3]],{stdio:'ignore'});" +
+        "setInterval(() => {}, 1000);";
+      const run = runner.run(
+        process.execPath,
+        ["-e", parentCode, childCode, ready, heartbeat],
+        { cwd, signal: controller.signal },
+      );
+      await waitForFile(ready, 700);
+      controller.abort();
+      const result = await run;
+      const heartbeatAtSettle = await readFile(heartbeat, "utf8");
+      await new Promise((resolve) => setTimeout(resolve, 75));
+
+      expect(result).toMatchObject({ timedOut: false, aborted: true });
+      expect(result.signal).toMatch(/^SIG/);
+      expect(await readFile(heartbeat, "utf8")).toBe(heartbeatAtSettle);
+    },
+    5_000,
+  );
 
   it.runIf(process.platform !== "win32")(
     "escalates when a timed-out child ignores SIGTERM",

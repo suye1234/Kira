@@ -38,7 +38,7 @@ if (args.includes("workspace-write")) {
       status: "completed",
       summary: "Added the /status command module.",
       changedFiles: ["src/status-command.ts"],
-      verification: [{ command: "npm test", passed: true, output: "fake verification" }],
+      verification: [{ command: "git diff --check", passed: true, output: "fake verification" }],
       risks: [],
     },
   });
@@ -61,7 +61,7 @@ if (args.includes("workspace-write")) {
         context: ["This is Kira's self-hosting MVP."],
         constraints: ["Do not commit changes."],
         acceptanceCriteria: ["/status is available as a command module."],
-        verificationCommands: ["npm test"],
+        verificationCommands: ["git diff --check"],
         riskLevel: "low",
       },
     },

@@ -219,7 +219,9 @@ export class WorkspaceInspector {
 
     let files: GitFileState[];
     try {
-      files = parsePorcelainV1(result.stdout);
+      files = parsePorcelainV1(result.stdout).filter(
+        (file) => file.path !== ".kira" && !file.path.startsWith(".kira/"),
+      );
     } catch (error) {
       throw new WorkspaceInspectionError(
         `${operation} failed: ${

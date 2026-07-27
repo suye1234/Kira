@@ -42,7 +42,9 @@ afterEach(async () => {
 describe("Kira self-hosting MVP flow", () => {
   it("delegates /status through isolated Codex roles, records the session, and verifies actual Git evidence", async () => {
     const project = await makeProject();
-    const invocationLog = join(project, "fake-codex.jsonl");
+    const logDirectory = await mkdtemp(join(tmpdir(), "kira-fake-codex-log-"));
+    roots.push(logDirectory);
+    const invocationLog = join(logDirectory, "fake-codex.jsonl");
     const client = new CodexClient({
       executable: fakeCodexPath,
       env: { ...process.env, FAKE_CODEX_LOG: invocationLog },
@@ -101,7 +103,7 @@ describe("Kira self-hosting MVP flow", () => {
         changedPaths: ["src/status-command.ts"],
         diffCheckPassed: true,
         workerStatus: "completed",
-        verification: [{ command: "npm test", passed: true }],
+        verification: [{ command: "git diff --check", passed: true }],
       },
     });
     expect(recordedTask.id).toEqual(expect.any(String));
