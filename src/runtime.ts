@@ -91,6 +91,7 @@ export class KiraRuntime {
   private readonly reasoner: Reasoner;
   private readonly worker: Worker;
   private readonly verificationRunner: CommandRunner;
+  private activeWorkerTaskId: string | undefined;
 
   constructor(options: KiraRuntimeOptions) {
     this.projectPath = options.projectPath;
@@ -140,6 +141,14 @@ export class KiraRuntime {
     } catch {
       return this.persistResponse(session, AdapterFailureResponse, "failed");
     }
+  }
+
+  /** Cancels the current worker task, if its worker supports cancellation. */
+  async cancelActiveTask(): Promise<boolean> {
+    if (this.activeWorkerTaskId === undefined || this.worker.cancel === undefined) {
+      return false;
+    }
+    return (await this.worker.cancel()) === true;
   }
 
   private async loadOrCreateCurrentSession(): Promise<KiraSession> {
@@ -201,7 +210,14 @@ export class KiraRuntime {
     let baseline: WorkspaceSnapshot;
     try {
       baseline = await inspector.captureBaseline();
-      result = await this.worker.execute(task);
+      this.activeWorkerTaskId = task.context.taskId;
+      try {
+        result = await this.worker.execute(task);
+      } finally {
+        if (this.activeWorkerTaskId === task.context.taskId) {
+          this.activeWorkerTaskId = undefined;
+        }
+      }
     } catch {
       return this.finishTaskAndRespond(session.id, this.clearCurrentTask(working), taskRecord, "failed", {
         changedPaths: [],

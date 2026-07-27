@@ -211,4 +211,49 @@ describe("KiraRepl", () => {
     await repl.finished;
     expect(repl.text).toContain("Kira: Finished.");
   });
+
+  it("cancels an active task on the first interrupt and exits on the second", async () => {
+    const cancelActiveTask = vi.fn<() => Promise<boolean>>()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(true);
+    const dependencies = makeDependencies({
+      runtime: {
+        handleUserMessage: vi.fn().mockResolvedValue({ sessionId: "session-1", response: "unused" }),
+        cancelActiveTask,
+      },
+    });
+    const repl = startRepl(dependencies);
+
+    await repl.repl.interrupt();
+    expect(cancelActiveTask).toHaveBeenCalledTimes(1);
+    expect(repl.text).toContain("Cancelling active task...");
+
+    await repl.repl.interrupt();
+    await repl.finished;
+    expect(repl.text).toContain("Goodbye.");
+  });
+
+  it("exits on a second interrupt even while the first cancellation is pending", async () => {
+    let resolveCancellation: ((value: boolean) => void) | undefined;
+    const cancelActiveTask = vi.fn(
+      () => new Promise<boolean>((resolve) => { resolveCancellation = resolve; }),
+    );
+    const dependencies = makeDependencies({
+      runtime: {
+        handleUserMessage: vi.fn().mockResolvedValue({ sessionId: "session-1", response: "unused" }),
+        cancelActiveTask,
+      },
+    });
+    const repl = startRepl(dependencies);
+
+    const first = repl.repl.interrupt();
+    await flush();
+    await repl.repl.interrupt();
+    await repl.finished;
+    resolveCancellation?.(true);
+    await first;
+
+    expect(cancelActiveTask).toHaveBeenCalledTimes(1);
+    expect(repl.text).toContain("Goodbye.");
+  });
 });

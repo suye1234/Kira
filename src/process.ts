@@ -7,6 +7,8 @@ export interface CommandOptions {
   timeoutMs?: number;
   stdin?: string;
   env?: NodeJS.ProcessEnv;
+  /** Cancels the command and all of its descendants when aborted. */
+  signal?: AbortSignal;
 }
 
 export interface CommandResult {
@@ -19,6 +21,7 @@ export interface CommandResult {
   stdoutTruncated: boolean;
   stderrTruncated: boolean;
   timedOut: boolean;
+  aborted?: boolean;
   durationMs: number;
 }
 
@@ -161,11 +164,13 @@ export class NodeCommandRunner implements CommandRunner {
       const stdout = boundedCapture(this.maxOutputBytes);
       const stderr = boundedCapture(this.maxOutputBytes);
       let timedOut = false;
+      let aborted = false;
       let timeout: NodeJS.Timeout | undefined;
       let forceKillTimeout: NodeJS.Timeout | undefined;
       let forcedSettleTimeout: NodeJS.Timeout | undefined;
       let settled = false;
       let forceKillSent = false;
+      let terminationRequested = false;
       let pendingClose:
         | { exitCode: number | null; signal: NodeJS.Signals | null }
         | undefined;
@@ -197,6 +202,29 @@ export class NodeCommandRunner implements CommandRunner {
         }
       };
 
+      const terminate = (reason: "timeout" | "abort"): void => {
+        if (settled || terminationRequested) return;
+        terminationRequested = true;
+        timedOut = reason === "timeout";
+        aborted = reason === "abort";
+        this.terminateProcessTree(child.pid, false);
+        forceKillTimeout = setTimeout(() => {
+          forceKillSent = true;
+          this.terminateProcessTree(child.pid, true);
+
+          if (pendingClose !== undefined) {
+            finish(pendingClose.exitCode, pendingClose.signal);
+            return;
+          }
+
+          forcedSettleTimeout = setTimeout(() => {
+            finish(child.exitCode, child.signalCode);
+          }, Math.max(this.killGraceMs, 250));
+        }, this.killGraceMs);
+      };
+
+      const onAbort = (): void => terminate("abort");
+
       const onStdout = (chunk: Buffer): void => {
         stdout.append(chunk);
       };
@@ -222,6 +250,7 @@ export class NodeCommandRunner implements CommandRunner {
         child.stdin.removeListener("error", onStdinError);
         child.removeListener("error", onError);
         child.removeListener("close", onClose);
+        options.signal?.removeEventListener("abort", onAbort);
       };
 
       const finish = (
@@ -244,6 +273,7 @@ export class NodeCommandRunner implements CommandRunner {
           stdoutTruncated: stdout.truncated,
           stderrTruncated: stderr.truncated,
           timedOut,
+          aborted,
           durationMs: Date.now() - startedAt,
         });
       };
@@ -270,7 +300,7 @@ export class NodeCommandRunner implements CommandRunner {
         exitCode: number | null,
         signal: NodeJS.Signals | null,
       ): void => {
-        if (timedOut && !forceKillSent) {
+        if (terminationRequested && !forceKillSent) {
           pendingClose = { exitCode, signal };
           return;
         }
@@ -284,23 +314,14 @@ export class NodeCommandRunner implements CommandRunner {
       child.once("close", onClose);
       child.stdin.end(options.stdin);
 
+      if (options.signal !== undefined) {
+        options.signal.addEventListener("abort", onAbort, { once: true });
+        if (options.signal.aborted) onAbort();
+      }
+
       if (options.timeoutMs !== undefined) {
         timeout = setTimeout(() => {
-          timedOut = true;
-          this.terminateProcessTree(child.pid, false);
-          forceKillTimeout = setTimeout(() => {
-            forceKillSent = true;
-            this.terminateProcessTree(child.pid, true);
-
-            if (pendingClose !== undefined) {
-              finish(pendingClose.exitCode, pendingClose.signal);
-              return;
-            }
-
-            forcedSettleTimeout = setTimeout(() => {
-              finish(child.exitCode, child.signalCode);
-            }, Math.max(this.killGraceMs, 250));
-          }, this.killGraceMs);
+          terminate("timeout");
         }, options.timeoutMs);
       }
     });

@@ -14,6 +14,7 @@ export interface ReplDependencies {
   projectPath: string;
   runtime: {
     handleUserMessage(userMessage: string): Promise<RuntimeResponse>;
+    cancelActiveTask?(): Promise<boolean>;
   };
   sessionStore: {
     loadCurrent(): Promise<{ id: string; status: string }>;
@@ -44,6 +45,8 @@ export class KiraRepl {
   private completion: { resolve: () => void; reject: (error: Error) => void } | undefined;
   private terminalError: Error | undefined;
   private finalizing = false;
+  private cancellationRequested = false;
+  private interruptPending = false;
 
   constructor(options: KiraReplOptions) {
     const { input = process.stdin, output = process.stdout, ...dependencies } = options;
@@ -57,7 +60,10 @@ export class KiraRepl {
       throw new Error("Kira REPL is already running");
     }
 
-    this.readline = createInterface({ input: this.input, terminal: false });
+    this.readline = createInterface({
+      input: this.input,
+      terminal: (this.input as Readable & { isTTY?: boolean }).isTTY === true,
+    });
     this.readline.on("line", (line) => {
       if (!this.acceptingInput) return;
       this.lineQueue = this.lineQueue
@@ -66,6 +72,9 @@ export class KiraRepl {
     });
     this.input.on("error", () => this.fail(new Error("Kira REPL input stream failed")));
     this.readline.on("error", () => this.fail(new Error("Kira REPL input stream failed")));
+    this.readline.on("SIGINT", () => {
+      void this.interrupt();
+    });
     this.output.on("error", () => this.fail(new Error("Kira REPL output stream failed")));
 
     const completion = new Promise<void>((resolve, reject) => {
@@ -81,6 +90,27 @@ export class KiraRepl {
   close(): void {
     this.acceptingInput = false;
     this.readline?.close();
+  }
+
+  /** Handles an interactive Ctrl+C; exported for non-TTY embedding and tests. */
+  async interrupt(): Promise<void> {
+    if (this.cancellationRequested || this.interruptPending) {
+      await this.write("\nGoodbye.\n");
+      this.close();
+      return;
+    }
+
+    this.interruptPending = true;
+    const cancelled = await this.dependencies.runtime.cancelActiveTask?.() ?? false;
+    this.interruptPending = false;
+    if (cancelled) {
+      this.cancellationRequested = true;
+      await this.write("\nCancelling active task...\n");
+      return;
+    }
+
+    await this.write("\nGoodbye.\n");
+    this.close();
   }
 
   private async handleLine(line: string): Promise<void> {

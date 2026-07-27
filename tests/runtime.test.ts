@@ -779,6 +779,41 @@ describe("KiraRuntime", () => {
     expect(reconciled.status).toBe("completed");
     expect(reconciled.pendingStatus).toBeUndefined();
   });
+
+  it("forwards cancellation only while a worker task is in flight", async () => {
+    const projectRoot = await makeProjectRoot();
+    let beginWorker: (() => void) | undefined;
+    const cancel = vi.fn(() => true);
+    const worker: Worker = {
+      cancel,
+      async execute() {
+        await new Promise<void>((resolve) => { beginWorker = resolve; });
+        return completedWorkerResult();
+      },
+    };
+    const inspector = {
+      async captureBaseline() { return workspace; },
+      async compare() { return comparisonWith(["src/task.ts"]); },
+      async diffCheck() { return cleanDiff; },
+    };
+    const reasoner: Reasoner = {
+      async decide() { return delegateDecision(); },
+      async summarize() { return "done"; },
+    };
+    const { runtime } = createRuntime(projectRoot, reasoner, worker, inspector);
+    const handling = runtime.handleUserMessage("Implement it.");
+
+    const deadline = Date.now() + 1_000;
+    while (beginWorker === undefined) {
+      if (Date.now() >= deadline) throw new Error("worker did not start");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    await expect(runtime.cancelActiveTask()).resolves.toBe(true);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    beginWorker();
+    await handling;
+    await expect(runtime.cancelActiveTask()).resolves.toBe(false);
+  });
 });
 
 function delegateDecision() {

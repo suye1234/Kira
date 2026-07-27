@@ -596,6 +596,7 @@ describe("NodeCommandRunner", () => {
         { cwd, signal: controller.signal },
       );
       await waitForFile(ready, 700);
+      await waitForFile(heartbeat, 700);
       controller.abort();
       const result = await run;
       const heartbeatAtSettle = await readFile(heartbeat, "utf8");

@@ -17,6 +17,7 @@ export interface CodexRunRequest {
   outputSchemaPath: string;
   resumeThreadId?: string;
   timeoutMs: number;
+  signal?: AbortSignal;
 }
 
 export interface CodexRunResult {
@@ -141,6 +142,7 @@ export class CodexClient {
         cwd: request.cwd,
         timeoutMs: request.timeoutMs,
         stdin: request.prompt,
+        ...(request.signal === undefined ? {} : { signal: request.signal }),
         ...(this.env === undefined ? {} : { env: this.env }),
       });
     } catch (error) {

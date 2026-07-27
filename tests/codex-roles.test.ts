@@ -11,7 +11,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Ajv } from "ajv";
 import type { CodexRunRequest, CodexRunResult } from "../src/codex/client.js";
 import { CodexReasoner } from "../src/codex/codex-reasoner.js";
@@ -299,6 +299,30 @@ describe("CodexWorker", () => {
       result: { status: "completed" },
     });
     expect(worker.threadId).toBe("worker-thread-1");
+  });
+
+  it("aborts the in-flight Codex request when cancelled", async () => {
+    const projectRoot = await makeRoot();
+    let requestSignal: AbortSignal | undefined;
+    const client = {
+      run: vi.fn(async (request: CodexRunRequest) => {
+        requestSignal = request.signal;
+        await new Promise<void>((resolve) => request.signal?.addEventListener("abort", () => resolve(), { once: true }));
+        throw new Error("aborted");
+      }),
+    };
+    const worker = new CodexWorker({ client, projectRoot });
+    const execution = worker.execute({ ...workerTask, context: { ...workerTask.context, projectPath: projectRoot } });
+
+    const deadline = Date.now() + 1_000;
+    while (requestSignal === undefined) {
+      if (Date.now() >= deadline) throw new Error("Codex request did not start");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(worker.cancel()).toBe(true);
+    expect(requestSignal.aborted).toBe(true);
+    await expect(execution).rejects.toThrow("aborted");
+    expect(worker.cancel()).toBe(false);
   });
 
   it("rejects malformed model output as a typed role error before it can be treated as a worker result", async () => {

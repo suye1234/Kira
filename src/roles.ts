@@ -40,4 +40,6 @@ export interface Reasoner {
 
 export interface Worker {
   execute(task: WorkerTask): Promise<WorkerResult>;
+  /** Best-effort cancellation for an in-flight worker task. */
+  cancel?(): boolean | Promise<boolean>;
 }

@@ -35,6 +35,7 @@ export class CodexWorker implements Worker {
   private readonly projectRoot: string;
   private readonly timeoutMs: number;
   private lastThreadId: string | undefined;
+  private activeController: AbortController | undefined;
 
   constructor(options: CodexWorkerOptions) {
     this.client = options.client;
@@ -51,16 +52,34 @@ export class CodexWorker implements Worker {
   }
 
   async executeWithMetadata(task: WorkerTask): Promise<CodexWorkerExecution> {
-    const schemas = await ensureCodexSchemas(this.projectRoot);
-    const result = await this.client.run({
-      cwd: this.projectRoot,
-      prompt: buildWorkerPrompt(task.taskBrief),
-      sandbox: "workspace-write",
-      outputSchemaPath: schemas.workerResult,
-      timeoutMs: this.timeoutMs,
-    });
-    const workerResult = parseWorkerResult(result);
-    this.lastThreadId = result.threadId;
-    return { result: workerResult, threadId: result.threadId };
+    if (this.activeController !== undefined) {
+      throw new Error("Codex worker is already executing a task");
+    }
+    const controller = new AbortController();
+    this.activeController = controller;
+    try {
+      const schemas = await ensureCodexSchemas(this.projectRoot);
+      const result = await this.client.run({
+        cwd: this.projectRoot,
+        prompt: buildWorkerPrompt(task.taskBrief),
+        sandbox: "workspace-write",
+        outputSchemaPath: schemas.workerResult,
+        timeoutMs: this.timeoutMs,
+        signal: controller.signal,
+      });
+      const workerResult = parseWorkerResult(result);
+      this.lastThreadId = result.threadId;
+      return { result: workerResult, threadId: result.threadId };
+    } finally {
+      if (this.activeController === controller) {
+        this.activeController = undefined;
+      }
+    }
+  }
+
+  cancel(): boolean {
+    if (this.activeController === undefined) return false;
+    this.activeController.abort();
+    return true;
   }
 }
