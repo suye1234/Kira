@@ -299,4 +299,24 @@ describe("SessionStore", () => {
       store.appendEvent("/tmp/outside", { unsafe: true }),
     ).rejects.toBeInstanceOf(SessionStoreError);
   });
+
+  it("rejects a task record for a session that does not exist", async () => {
+    const projectRoot = await makeProjectRoot();
+    const store = new SessionStore(projectRoot);
+
+    await expect(
+      store.saveTask(randomUUID(), {
+        id: randomUUID(),
+        taskBrief: {
+          title: "Task",
+          goal: "Verify orphan rejection.",
+          context: [], constraints: [], acceptanceCriteria: ["Rejected"],
+          verificationCommands: [], riskLevel: "low",
+        },
+        status: "working",
+        createdAt: "2026-07-27T00:00:00.000Z",
+        updatedAt: "2026-07-27T00:00:00.000Z",
+      }),
+    ).rejects.toMatchObject({ name: "SessionStoreError", operation: "save task" });
+  });
 });

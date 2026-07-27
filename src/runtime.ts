@@ -125,7 +125,9 @@ export class KiraRuntime {
 
   private async loadOrCreateCurrentSession(): Promise<KiraSession> {
     try {
-      return await this.sessionStore.loadCurrent();
+      const session = await this.sessionStore.loadCurrent();
+      await this.sessionStore.reconcileTaskFinalizations(session);
+      return session;
     } catch (error) {
       if (isMissingCurrentSession(error)) {
         return this.sessionStore.create(this.projectPath);
@@ -181,12 +183,10 @@ export class KiraRuntime {
       baseline = await inspector.captureBaseline();
       result = await this.worker.execute(task);
     } catch {
-      await this.saveTaskResult(session.id, taskRecord, "failed", {
+      return this.finishTaskAndRespond(session.id, this.clearCurrentTask(working), taskRecord, "failed", {
         changedPaths: [],
         verification: [],
-      });
-      return this.persistResponse(
-        this.clearCurrentTask(working),
+      },
         WorkerFailureResponse,
         "failed",
         { outcome: "failed" },
@@ -202,13 +202,11 @@ export class KiraRuntime {
       comparison = await inspector.compare(baseline);
       diffCheck = await inspector.diffCheck();
     } catch {
-      await this.saveTaskResult(session.id, taskRecord, "failed", {
+      return this.finishTaskAndRespond(session.id, this.clearCurrentTask(verifying), taskRecord, "failed", {
         changedPaths: [],
         workerStatus: result.status,
         verification: result.verification,
-      });
-      return this.persistResponse(
-        this.clearCurrentTask(verifying),
+      },
         WorkerFailureResponse,
         "failed",
         { outcome: "failed" },
@@ -217,16 +215,13 @@ export class KiraRuntime {
 
     const changedPaths = comparison.newlyChangedPaths;
     if (result.status === "needs_input") {
-      await this.saveTaskResult(
+      return this.finishTaskAndRespond(
         session.id,
+        this.clearCurrentTask(verifying),
         taskRecord,
         "needs_input",
         this.taskEvidence(changedPaths, result, diffCheck),
-      );
-      const response = `I need your input before continuing: ${result.question}`;
-      return this.persistResponse(
-        this.clearCurrentTask(verifying),
-        response,
+        `I need your input before continuing: ${result.question}`,
         "failed",
         { outcome: "needs_input", changedPaths, question: result.question },
       );
@@ -236,14 +231,12 @@ export class KiraRuntime {
       changedPaths.length === 0 ||
       !diffCheck.passed
     ) {
-      await this.saveTaskResult(
+      return this.finishTaskAndRespond(
         session.id,
+        this.clearCurrentTask(verifying),
         taskRecord,
         "failed",
         this.taskEvidence(changedPaths, result, diffCheck),
-      );
-      return this.persistResponse(
-        this.clearCurrentTask(verifying),
         result.status === "completed" && changedPaths.length === 0
           ? InconsistentWorkerResponse
           : WorkerFailureResponse,
@@ -260,27 +253,23 @@ export class KiraRuntime {
         result,
         workspace: comparison.current,
       });
-      await this.saveTaskResult(
+      return this.finishTaskAndRespond(
         session.id,
+        this.withReasonerThreadId(this.clearCurrentTask(verifying)),
         taskRecord,
         "completed",
         this.taskEvidence(changedPaths, result, diffCheck),
-      );
-      return this.persistResponse(
-        this.withReasonerThreadId(this.clearCurrentTask(verifying)),
         response,
         "idle",
         { outcome: "completed", changedPaths },
       );
     } catch {
-      await this.saveTaskResult(
+      return this.finishTaskAndRespond(
         session.id,
+        this.clearCurrentTask(verifying),
         taskRecord,
         "failed",
         this.taskEvidence(changedPaths, result, diffCheck),
-      );
-      return this.persistResponse(
-        this.clearCurrentTask(verifying),
         WorkerFailureResponse,
         "failed",
         { outcome: "failed", changedPaths },
@@ -311,16 +300,29 @@ export class KiraRuntime {
     };
   }
 
-  private saveTaskResult(
+  /** Persist a pending terminal task, then session, then task terminal state. */
+  private async finishTaskAndRespond(
     sessionId: string,
+    session: KiraSession,
     task: KiraTaskRecord,
     status: KiraTaskRecord["status"],
     evidence: KiraTaskEvidence,
-  ): Promise<void> {
-    return this.sessionStore.saveTask(sessionId, {
-      ...task,
-      status,
-      evidence,
-    });
+    response: string,
+    sessionStatus: "idle" | "failed",
+    details: Omit<RuntimeResponse, "sessionId" | "response">,
+  ): Promise<RuntimeResponse> {
+    try {
+      await this.sessionStore.saveTask(sessionId, { ...task, status: "finalizing", pendingStatus: status as "completed" | "failed" | "needs_input", evidence });
+    } catch {
+      return { sessionId, response: AdapterFailureResponse, outcome: "failed" };
+    }
+    let result: RuntimeResponse;
+    try {
+      result = await this.persistResponse(session, response, sessionStatus, details);
+    } catch {
+      return { sessionId, response: AdapterFailureResponse, outcome: "failed" };
+    }
+    await this.sessionStore.saveTask(sessionId, { ...task, status, evidence }).catch(() => undefined);
+    return result;
   }
 }

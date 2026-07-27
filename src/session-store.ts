@@ -5,6 +5,7 @@ import {
   appendFile,
   mkdir,
   readFile,
+  readdir,
   rename,
   rm,
   writeFile,
@@ -43,12 +44,13 @@ export interface KiraSession {
   updatedAt: string;
 }
 
-export type KiraTaskStatus = "working" | "completed" | "failed" | "needs_input";
+export type KiraTaskStatus = "working" | "finalizing" | "completed" | "failed" | "needs_input";
+export type KiraTaskTerminalStatus = Exclude<KiraTaskStatus, "working" | "finalizing">;
 
 export interface KiraTaskEvidence {
   changedPaths: string[];
-  diffCheckPassed?: boolean;
-  workerStatus?: WorkerResult["status"];
+  diffCheckPassed?: boolean | undefined;
+  workerStatus?: WorkerResult["status"] | undefined;
   verification: VerificationResult[];
 }
 
@@ -56,7 +58,8 @@ export interface KiraTaskRecord {
   id: string;
   taskBrief: TaskBrief;
   status: KiraTaskStatus;
-  evidence?: KiraTaskEvidence;
+  pendingStatus?: KiraTaskTerminalStatus | undefined;
+  evidence?: KiraTaskEvidence | undefined;
   createdAt: string;
   updatedAt: string;
 }
@@ -117,7 +120,8 @@ const KiraTaskEvidenceSchema = z.strictObject({
 const KiraTaskRecordSchema = z.strictObject({
   id: z.string().regex(SessionIdPattern),
   taskBrief: TaskBriefSchema,
-  status: z.enum(["working", "completed", "failed", "needs_input"]),
+  status: z.enum(["working", "finalizing", "completed", "failed", "needs_input"]),
+  pendingStatus: z.enum(["completed", "failed", "needs_input"]).optional(),
   evidence: KiraTaskEvidenceSchema.optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -275,7 +279,7 @@ export class SessionStore {
     this.validateSessionId(sessionId);
     this.validateSessionId(task.id);
     const path = this.taskPath(sessionId, task.id);
-    const persistedTask: KiraTaskRecord = {
+    let persistedTask: KiraTaskRecord = {
       ...task,
       taskBrief: { ...task.taskBrief, context: [...task.taskBrief.context], constraints: [...task.taskBrief.constraints], acceptanceCriteria: [...task.taskBrief.acceptanceCriteria], verificationCommands: [...task.taskBrief.verificationCommands] },
       ...(task.evidence === undefined
@@ -291,10 +295,37 @@ export class SessionStore {
     };
 
     try {
+      // A task is meaningful only within an existing session; do not create orphan task trees.
+      await this.load(sessionId);
       KiraTaskRecordSchema.parse(persistedTask);
       await atomicWrite(path, `${JSON.stringify(persistedTask, undefined, 2)}\n`);
     } catch (error) {
       throw this.wrap("save task", path, error, sessionId);
+    }
+  }
+
+  /** Complete task records left in finalizing after a session reached a terminal state. */
+  async reconcileTaskFinalizations(session: KiraSession): Promise<void> {
+    if (session.currentTaskId !== undefined || !["idle", "failed"].includes(session.status)) return;
+    const directory = join(this.sessionDirectory(session.id), "tasks");
+    let names: string[];
+    try {
+      names = await readdir(directory);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw this.wrap("read task directory", directory, error, session.id);
+    }
+    for (const name of names.filter((entry) => entry.endsWith(".json"))) {
+      const path = join(directory, name);
+      try {
+        const task = KiraTaskRecordSchema.parse(JSON.parse(await readFile(path, "utf8")));
+        if (task.status === "finalizing" && task.pendingStatus !== undefined) {
+          const { pendingStatus: _pendingStatus, ...finalized } = task;
+          await this.saveTask(session.id, { ...finalized, status: task.pendingStatus });
+        }
+      } catch (error) {
+        throw this.wrap("reconcile task finalization", path, error, session.id);
+      }
     }
   }
 
