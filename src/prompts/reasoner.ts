@@ -8,13 +8,19 @@ function workspaceFacts(context: RuntimeContext): object {
     changedPaths: context.workspace.changedPaths,
     recentTurns: context.recentTurns,
     userMessage: context.userMessage,
-    permissions: context.permissions,
+    reasonerPermissions: context.permissions,
+    workerAvailability: {
+      workspaceWrite: true,
+      scope: "the current project only, subject to Kira runtime policy",
+    },
   };
 }
 
 export function buildReasonerPrompt(context: RuntimeContext): string {
   return [
     KiraIdentity,
+    "You are the read-only Reasoner. Kira can delegate an allowed coding task to a separate workspace-write Worker.",
+    "For a bounded requested project change, return a delegate decision with a safe TaskBrief; do not ask the user to grant workspace write permission solely because you are read-only.",
     "Current facts:",
     JSON.stringify(workspaceFacts(context), undefined, 2),
     "Return only JSON that conforms to the supplied decision schema.",

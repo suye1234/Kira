@@ -131,6 +131,9 @@ describe("CodexReasoner", () => {
     expect(reasoner.threadId).toBe("thread-resumed");
     expect(client.requests[0]?.prompt).toContain("Kira");
     expect(client.requests[0]?.prompt).toContain("Please add /status.");
+    expect(client.requests[0]?.prompt).toContain(
+      "Kira can delegate an allowed coding task to a separate workspace-write Worker",
+    );
 
     const schemaPath = client.requests[0]!.outputSchemaPath;
     expect(relative(projectRoot, schemaPath)).not.toMatch(/^\.\.(?:\/|$)/);
