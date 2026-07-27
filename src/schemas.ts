@@ -3,6 +3,22 @@ import { lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { DecisionJsonSchema, WorkerResultJsonSchema } from "./protocol.js";
 
+export interface SchemaFileSystem {
+  mkdir: typeof mkdir;
+  lstat: typeof lstat;
+  rename: typeof rename;
+  rm: typeof rm;
+  writeFile: typeof writeFile;
+}
+
+const NodeSchemaFileSystem: SchemaFileSystem = {
+  mkdir,
+  lstat,
+  rename,
+  rm,
+  writeFile,
+};
+
 export interface CodexSchemaPaths {
   decision: string;
   workerResult: string;
@@ -28,33 +44,43 @@ function assertContained(root: string, path: string): void {
   }
 }
 
-async function atomicWrite(path: string, contents: string): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
+async function atomicWrite(
+  path: string,
+  contents: string,
+  fileSystem: SchemaFileSystem,
+): Promise<void> {
+  await fileSystem.mkdir(dirname(path), { recursive: true });
   const temporaryPath = `${path}.${randomUUID()}.tmp`;
 
   try {
-    await writeFile(temporaryPath, contents, "utf8");
-    await rename(temporaryPath, path);
+    await fileSystem.writeFile(temporaryPath, contents, "utf8");
+    await fileSystem.rename(temporaryPath, path);
   } catch (error) {
-    await rm(temporaryPath, { force: true }).catch(() => undefined);
+    await fileSystem.rm(temporaryPath, { force: true }).catch(() => undefined);
     throw error;
   }
 }
 
-async function ensureDirectory(path: string): Promise<void> {
+async function ensureDirectory(
+  path: string,
+  fileSystem: SchemaFileSystem,
+): Promise<void> {
   try {
-    await mkdir(path);
+    await fileSystem.mkdir(path);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   }
-  const entry = await lstat(path);
+  const entry = await fileSystem.lstat(path);
   if (entry.isSymbolicLink() || !entry.isDirectory()) {
     throw new CodexSchemaError("Schema path contains a non-directory or symbolic link");
   }
 }
 
 /** Write the exact JSON Schemas Codex receives, without allowing caller paths. */
-export async function ensureCodexSchemas(projectRoot: string): Promise<CodexSchemaPaths> {
+export async function ensureCodexSchemas(
+  projectRoot: string,
+  fileSystem: SchemaFileSystem = NodeSchemaFileSystem,
+): Promise<CodexSchemaPaths> {
   const root = resolve(projectRoot);
   const schemaDirectory = resolve(root, ".kira", "schemas");
   const paths: CodexSchemaPaths = {
@@ -67,16 +93,25 @@ export async function ensureCodexSchemas(projectRoot: string): Promise<CodexSche
   assertContained(root, paths.workerResult);
 
   try {
-    await ensureDirectory(root);
-    await ensureDirectory(join(root, ".kira"));
-    await ensureDirectory(schemaDirectory);
-    await Promise.all([
-      atomicWrite(paths.decision, `${JSON.stringify(DecisionJsonSchema, undefined, 2)}\n`),
+    await ensureDirectory(root, fileSystem);
+    await ensureDirectory(join(root, ".kira"), fileSystem);
+    await ensureDirectory(schemaDirectory, fileSystem);
+    const writes = await Promise.allSettled([
+      atomicWrite(
+        paths.decision,
+        `${JSON.stringify(DecisionJsonSchema, undefined, 2)}\n`,
+        fileSystem,
+      ),
       atomicWrite(
         paths.workerResult,
         `${JSON.stringify(WorkerResultJsonSchema, undefined, 2)}\n`,
+        fileSystem,
       ),
     ]);
+    const failedWrite = writes.find(
+      (write): write is PromiseRejectedResult => write.status === "rejected",
+    );
+    if (failedWrite !== undefined) throw failedWrite.reason;
   } catch (error) {
     throw new CodexSchemaError("Could not write Codex output schemas", { cause: error });
   }

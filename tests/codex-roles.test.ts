@@ -1,4 +1,14 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -244,5 +254,25 @@ describe("Codex output schemas", () => {
       name: "CodexSchemaError",
     });
     await expect(readdir(outsideRoot)).resolves.toEqual([]);
+  });
+
+  it("cleans temporary siblings when an atomic schema rename fails", async () => {
+    const projectRoot = await makeRoot();
+
+    await expect(
+      ensureCodexSchemas(projectRoot, {
+        mkdir,
+        lstat,
+        rename: async () => {
+          throw new Error("forced rename failure");
+        },
+        rm,
+        writeFile,
+      }),
+    ).rejects.toMatchObject({ name: "CodexSchemaError" });
+
+    await expect(readdir(join(projectRoot, ".kira", "schemas"))).resolves.not.toContain(
+      expect.stringMatching(/\.tmp$/),
+    );
   });
 });
