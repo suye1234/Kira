@@ -2,7 +2,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { WorkspaceSnapshot } from "../src/git/workspace-inspector.js";
+import type {
+  DiffCheckResult,
+  WorkspaceComparison,
+  WorkspaceSnapshot,
+} from "../src/git/workspace-inspector.js";
 import type { Reasoner, Worker } from "../src/roles.js";
 import { KiraRuntime } from "../src/runtime.js";
 import { SessionStore } from "../src/session-store.js";
@@ -14,6 +18,34 @@ const workspace: WorkspaceSnapshot = {
   changedPaths: [],
   files: [],
 };
+
+const changedWorkspace: WorkspaceSnapshot = {
+  clean: false,
+  changedPaths: ["src/status.ts"],
+  files: [],
+};
+
+const cleanDiff: DiffCheckResult = {
+  passed: true,
+  exitCode: 0,
+  output: "",
+  stdoutTruncated: false,
+  stderrTruncated: false,
+};
+
+function comparisonWith(
+  newlyChangedPaths: string[],
+): WorkspaceComparison {
+  return {
+    baseline: workspace,
+    current: {
+      ...changedWorkspace,
+      changedPaths: [...newlyChangedPaths],
+    },
+    preExistingPaths: [],
+    newlyChangedPaths,
+  };
+}
 
 async function makeProjectRoot(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "kira-runtime-"));
@@ -43,18 +75,30 @@ function createWorker(): Worker & { executeCalls: number } {
 function createRuntime(
   projectRoot: string,
   reasoner: Reasoner,
-  worker = createWorker(),
+  worker: Worker & { executeCalls?: number } = createWorker(),
+  inspector?: {
+    captureBaseline(): Promise<WorkspaceSnapshot>;
+    compare(baseline: WorkspaceSnapshot): Promise<WorkspaceComparison>;
+    diffCheck(): Promise<DiffCheckResult>;
+  },
 ) {
   let captureCalls = 0;
   const runtime = new KiraRuntime({
     projectPath: projectRoot,
     sessionStore: new SessionStore(projectRoot),
-    createWorkspaceInspector: () => ({
-      async captureBaseline() {
-        captureCalls += 1;
-        return workspace;
+    createWorkspaceInspector: () =>
+      inspector ?? {
+        async captureBaseline() {
+          captureCalls += 1;
+          return workspace;
+        },
+        async compare() {
+          return comparisonWith([]);
+        },
+        async diffCheck() {
+          return cleanDiff;
+        },
       },
-    }),
     reasoner,
     worker,
   });
@@ -117,7 +161,9 @@ describe("KiraRuntime", () => {
       ],
     });
     const reasoner: Reasoner = {
-      async decide() {
+      async decide(context) {
+        const active = await store.load(context.sessionId);
+        expect(active.status).toBe("reasoning");
         return {
           action: "ask_user",
           question: "Which command name should I use?",
@@ -205,4 +251,189 @@ describe("KiraRuntime", () => {
       { role: "kira", text: "I couldn't complete that step. Please try again." },
     ]);
   });
+
+  it("delegates once with Git evidence and returns actual changed paths", async () => {
+    const projectRoot = await makeProjectRoot();
+    const events: string[] = [];
+    const store = new SessionStore(projectRoot);
+    const reasoner: Reasoner = {
+      async decide(context) {
+        const active = await store.load(context.sessionId);
+        expect(active.status).toBe("reasoning");
+        return {
+          action: "delegate",
+          response: "I will add the status command.",
+          taskBrief: {
+            title: "Add status command",
+            goal: "Add /status.",
+            context: [],
+            constraints: [],
+            acceptanceCriteria: ["The command reports status."],
+            verificationCommands: ["npm test"],
+            riskLevel: "low",
+          },
+        };
+      },
+      async summarize() {
+        return "The status command is ready.";
+      },
+    };
+    let taskId = "";
+    const worker: Worker = {
+      async execute(task) {
+        events.push("worker");
+        taskId = task.context.taskId;
+        const active = await store.load(task.context.sessionId);
+        expect(active.status).toBe("working");
+        expect(active.currentTaskId).toBe(task.context.taskId);
+        return {
+          status: "completed",
+          summary: "implemented",
+          changedFiles: ["reported-by-worker.ts"],
+          verification: [],
+          risks: [],
+        };
+      },
+    };
+    const inspector = {
+      async captureBaseline() {
+        events.push("baseline");
+        return workspace;
+      },
+      async compare(baseline: WorkspaceSnapshot) {
+        events.push("compare");
+        expect(baseline).toBe(workspace);
+        const active = await store.loadCurrent();
+        expect(active.status).toBe("verifying");
+        expect(active.currentTaskId).toBe(taskId);
+        return comparisonWith(["src/status.ts"]);
+      },
+      async diffCheck() {
+        events.push("diff-check");
+        return cleanDiff;
+      },
+    };
+    const { runtime } = createRuntime(projectRoot, reasoner, worker, inspector);
+
+    const result = await runtime.handleUserMessage("Add /status.");
+    const saved = await store.load(result.sessionId);
+
+    expect(events).toEqual(["baseline", "worker", "compare", "diff-check"]);
+    expect(taskId).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(result).toMatchObject({
+      response: "The status command is ready.",
+      changedPaths: ["src/status.ts"],
+    });
+    expect(saved.status).toBe("idle");
+    expect(saved.currentTaskId).toBeUndefined();
+  });
+
+  it("marks a completed worker with no new paths as inconsistent without announcing success", async () => {
+    const projectRoot = await makeProjectRoot();
+    let summarizeCalls = 0;
+    const reasoner: Reasoner = {
+      async decide() {
+        return delegateDecision();
+      },
+      async summarize() {
+        summarizeCalls += 1;
+        return "success";
+      },
+    };
+    const worker: Worker = {
+      async execute() {
+        return completedWorkerResult();
+      },
+    };
+    const { runtime } = createRuntime(projectRoot, reasoner, worker);
+
+    const result = await runtime.handleUserMessage("Implement it.");
+    const saved = await new SessionStore(projectRoot).load(result.sessionId);
+
+    expect(result.response).not.toBe("success");
+    expect(result.outcome).toBe("failed");
+    expect(summarizeCalls).toBe(0);
+    expect(saved.status).toBe("failed");
+    expect(saved.currentTaskId).toBeUndefined();
+  });
+
+  it.each([
+    [
+      "needs input",
+      {
+        status: "needs_input" as const,
+        summary: "Need a command name.",
+        changedFiles: ["src/partial.ts"],
+        verification: [],
+        risks: [],
+        question: "Which command name should I use?",
+      },
+    ],
+    ["failed", { ...completedWorkerResult(), status: "failed" as const }],
+  ])("preserves workspace changes and fails when the worker %s", async (_label, workerResult) => {
+    const projectRoot = await makeProjectRoot();
+    let resetCalls = 0;
+    const reasoner: Reasoner = {
+      async decide() {
+        return delegateDecision();
+      },
+      async summarize() {
+        return "unexpected success";
+      },
+    };
+    const worker: Worker = {
+      async execute() {
+        return workerResult;
+      },
+    };
+    const inspector = {
+      async captureBaseline() {
+        return workspace;
+      },
+      async compare() {
+        return comparisonWith(["src/partial.ts"]);
+      },
+      async diffCheck() {
+        return cleanDiff;
+      },
+      reset() {
+        resetCalls += 1;
+      },
+    };
+    const { runtime } = createRuntime(projectRoot, reasoner, worker, inspector);
+
+    const result = await runtime.handleUserMessage("Implement it.");
+    const saved = await new SessionStore(projectRoot).load(result.sessionId);
+
+    expect(result).toMatchObject({ outcome: "failed", changedPaths: ["src/partial.ts"] });
+    expect(saved.status).toBe("failed");
+    expect(saved.currentTaskId).toBeUndefined();
+    expect(resetCalls).toBe(0);
+  });
 });
+
+function delegateDecision() {
+  return {
+    action: "delegate" as const,
+    response: "I will implement it.",
+    taskBrief: {
+      title: "Implement feature",
+      goal: "Implement it.",
+      context: [],
+      constraints: [],
+      acceptanceCriteria: ["Works."],
+      verificationCommands: [],
+      riskLevel: "low" as const,
+    },
+  };
+}
+
+function completedWorkerResult() {
+  return {
+    status: "completed" as const,
+    summary: "done",
+    changedFiles: [],
+    verification: [],
+    risks: [],
+  };
+}

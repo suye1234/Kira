@@ -1,5 +1,11 @@
-import type { WorkspaceSnapshot } from "./git/workspace-inspector.js";
+import { randomUUID } from "node:crypto";
+import type {
+  DiffCheckResult,
+  WorkspaceComparison,
+  WorkspaceSnapshot,
+} from "./git/workspace-inspector.js";
 import type { Reasoner, Worker } from "./roles.js";
+import type { TaskBrief } from "./protocol.js";
 import {
   SessionStore,
   SessionStoreError,
@@ -8,6 +14,8 @@ import {
 
 export interface WorkspaceInspectorLike {
   captureBaseline(): Promise<WorkspaceSnapshot>;
+  compare(baseline: WorkspaceSnapshot): Promise<WorkspaceComparison>;
+  diffCheck(): Promise<DiffCheckResult>;
 }
 
 export interface KiraRuntimeOptions {
@@ -21,10 +29,15 @@ export interface KiraRuntimeOptions {
 export interface RuntimeResponse {
   sessionId: string;
   response: string;
+  outcome?: "completed" | "failed";
+  changedPaths?: string[];
 }
 
 const AdapterFailureResponse = "I couldn't complete that step. Please try again.";
-const UnsupportedDecisionResponse = "I can't delegate tasks yet. Please ask me to plan or clarify the work.";
+const InconsistentWorkerResponse =
+  "The coding worker reported completion, but I found no new workspace changes. I left the workspace untouched so we can inspect it in the next turn.";
+const WorkerFailureResponse =
+  "The coding worker did not complete the task. I left its workspace changes untouched so we can continue from the evidence in the next turn.";
 
 function addTurn(
   session: KiraSession,
@@ -71,9 +84,8 @@ export class KiraRuntime {
     await this.sessionStore.save(session);
 
     try {
-      const workspace = await this.createWorkspaceInspector(
-        this.projectPath,
-      ).captureBaseline();
+      const inspector = this.createWorkspaceInspector(this.projectPath);
+      const workspace = await inspector.captureBaseline();
       const decision = await this.reasoner.decide({
         sessionId: session.id,
         projectPath: this.projectPath,
@@ -89,11 +101,7 @@ export class KiraRuntime {
         case "ask_user":
           return this.persistResponse(session, decision.question, "idle");
         case "delegate":
-          return this.persistResponse(
-            session,
-            UnsupportedDecisionResponse,
-            "failed",
-          );
+          return this.delegate(session, decision.taskBrief, workspace, inspector);
       }
     } catch {
       return this.persistResponse(session, AdapterFailureResponse, "failed");
@@ -115,9 +123,106 @@ export class KiraRuntime {
     session: KiraSession,
     response: string,
     status: "idle" | "failed",
+    details: Omit<RuntimeResponse, "sessionId" | "response"> = {},
   ): Promise<RuntimeResponse> {
     const completed = addTurn({ ...session, status }, "kira", response);
     await this.sessionStore.save(completed);
-    return { sessionId: completed.id, response };
+    return { sessionId: completed.id, response, ...details };
+  }
+
+  private async delegate(
+    session: KiraSession,
+    taskBrief: TaskBrief,
+    baseline: WorkspaceSnapshot,
+    inspector: WorkspaceInspectorLike,
+  ): Promise<RuntimeResponse> {
+    const task = {
+      taskBrief,
+      context: {
+        taskId: randomUUID(),
+        sessionId: session.id,
+        projectPath: this.projectPath,
+        workspaceWrite: true as const,
+      },
+    };
+    const working = {
+      ...session,
+      status: "working" as const,
+      currentTaskId: task.context.taskId,
+    };
+    await this.sessionStore.save(working);
+
+    let result;
+    try {
+      result = await this.worker.execute(task);
+    } catch {
+      return this.persistResponse(
+        this.clearCurrentTask(working),
+        WorkerFailureResponse,
+        "failed",
+        { outcome: "failed" },
+      );
+    }
+
+    const verifying = { ...working, status: "verifying" as const };
+    await this.sessionStore.save(verifying);
+
+    let comparison: WorkspaceComparison;
+    let diffCheck: DiffCheckResult;
+    try {
+      comparison = await inspector.compare(baseline);
+      diffCheck = await inspector.diffCheck();
+    } catch {
+      return this.persistResponse(
+        this.clearCurrentTask(verifying),
+        WorkerFailureResponse,
+        "failed",
+        { outcome: "failed" },
+      );
+    }
+
+    const changedPaths = comparison.newlyChangedPaths;
+    if (
+      result.status !== "completed" ||
+      changedPaths.length === 0 ||
+      !diffCheck.passed
+    ) {
+      return this.persistResponse(
+        this.clearCurrentTask(verifying),
+        result.status === "completed" && changedPaths.length === 0
+          ? InconsistentWorkerResponse
+          : WorkerFailureResponse,
+        "failed",
+        { outcome: "failed", changedPaths },
+      );
+    }
+
+    try {
+      const response = await this.reasoner.summarize({
+        sessionId: session.id,
+        projectPath: this.projectPath,
+        task,
+        result,
+        workspace: comparison.current,
+      });
+      return this.persistResponse(
+        this.clearCurrentTask(verifying),
+        response,
+        "idle",
+        { outcome: "completed", changedPaths },
+      );
+    } catch {
+      return this.persistResponse(
+        this.clearCurrentTask(verifying),
+        WorkerFailureResponse,
+        "failed",
+        { outcome: "failed", changedPaths },
+      );
+    }
+  }
+
+  private clearCurrentTask(session: KiraSession): KiraSession {
+    const { currentTaskId: _currentTaskId, ...withoutTask } = session;
+    return withoutTask;
   }
 }
