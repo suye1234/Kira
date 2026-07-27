@@ -103,6 +103,16 @@ describe("KiraRepl", () => {
     expect(repl.text).toContain("Kira: I agree.");
   });
 
+  it("preserves normal conversation text when dispatching to Runtime", async () => {
+    const dependencies = makeDependencies();
+    const repl = startRepl(dependencies);
+
+    repl.input.write("  Keep My Exact CASE.  \n");
+    await flush();
+
+    expect(dependencies.handleUserMessage).toHaveBeenCalledWith("  Keep My Exact CASE.  ");
+  });
+
   it("renders deterministic status without calling either role", async () => {
     const dependencies = makeDependencies();
     const repl = startRepl(dependencies);
@@ -116,6 +126,44 @@ describe("KiraRepl", () => {
     expect(repl.text).toContain("Worker: Codex (available)");
     expect(repl.text).toContain("Session: session-1");
     expect(repl.text).toContain("Task: idle");
+    expect(dependencies.handleUserMessage).not.toHaveBeenCalled();
+  });
+
+  it("matches /STATUS case-insensitively and renders status without Runtime", async () => {
+    const dependencies = makeDependencies();
+    const repl = startRepl(dependencies);
+
+    repl.input.write("/STATUS\n");
+    await flush();
+
+    expect(repl.text).toContain("Project: /project/kira");
+    expect(repl.text).toContain("Task: idle");
+    expect(dependencies.handleUserMessage).not.toHaveBeenCalled();
+  });
+
+  it("renders local command help without calling Runtime", async () => {
+    const dependencies = makeDependencies();
+    const repl = startRepl(dependencies);
+
+    repl.input.write("/help\n");
+    await flush();
+
+    expect(repl.text).toContain("Commands:");
+    expect(repl.text).toContain("/help");
+    expect(repl.text).toContain("/status");
+    expect(repl.text).toContain("/exit");
+    expect(dependencies.handleUserMessage).not.toHaveBeenCalled();
+  });
+
+  it("renders local guidance for unknown slash commands without calling Runtime", async () => {
+    const dependencies = makeDependencies();
+    const repl = startRepl(dependencies);
+
+    repl.input.write("/unknown\n");
+    await flush();
+
+    expect(repl.text).toContain("Unknown command: /unknown");
+    expect(repl.text).toContain("Type /help for commands.");
     expect(dependencies.handleUserMessage).not.toHaveBeenCalled();
   });
 

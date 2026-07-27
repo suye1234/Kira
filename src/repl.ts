@@ -125,22 +125,45 @@ export class KiraRepl {
   }
 
   private async handleLine(line: string): Promise<void> {
-    const message = line.trim();
-    if (message.length === 0) return;
+    const trimmed = line.trim();
+    if (trimmed.length === 0) return;
 
-    if (message === "/exit") {
+    const command = trimmed.startsWith("/") ? trimmed.toLowerCase() : undefined;
+    if (command === "/exit") {
       await this.write("Goodbye.\n");
       this.close();
       return;
     }
 
-    if (message === "/status") {
+    if (command === "/status") {
       await this.renderStatus();
       return;
     }
 
-    const result = await this.dependencies.runtime.handleUserMessage(message);
+    if (command === "/help") {
+      await this.renderHelp();
+      return;
+    }
+
+    if (command !== undefined) {
+      await this.write(`Unknown command: ${trimmed}\nType /help for commands.\n`);
+      return;
+    }
+
+    const result = await this.dependencies.runtime.handleUserMessage(line);
     await this.write(`Kira: ${result.response}\n`);
+  }
+
+  private async renderHelp(): Promise<void> {
+    await this.write(
+      [
+        "Commands:",
+        "  /help   Show this help.",
+        "  /status Show local project and session status.",
+        "  /exit   Leave Kira.",
+        "",
+      ].join("\n"),
+    );
   }
 
   private async renderStatus(): Promise<void> {
