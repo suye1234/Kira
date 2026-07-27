@@ -1,0 +1,156 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import type { CodexRunRequest, CodexRunResult } from "../src/codex/client.js";
+import { CodexReasoner } from "../src/codex/codex-reasoner.js";
+import { CodexWorker } from "../src/codex/codex-worker.js";
+import type { TaskBrief } from "../src/protocol.js";
+import type { RuntimeContext, WorkerTask } from "../src/roles.js";
+
+const roots: string[] = [];
+
+const taskBrief: TaskBrief = {
+  title: "Add status command",
+  goal: "Display the Kira status.",
+  context: ["Kira is a terminal application."],
+  constraints: ["Do not commit changes."],
+  acceptanceCriteria: ["/status reports the current project."],
+  verificationCommands: ["npm test"],
+  riskLevel: "low",
+};
+
+const runtimeContext: RuntimeContext = {
+  sessionId: "7a42ee49-71c2-4890-96a5-92a706e93758",
+  projectPath: "/projects/kira",
+  userMessage: "Please add /status.",
+  recentTurns: [
+    {
+      role: "user",
+      text: "Please add /status.",
+      createdAt: "2026-07-27T10:00:00.000Z",
+    },
+  ],
+  workspace: { clean: true, changedPaths: [], files: [] },
+  permissions: { workspaceWrite: false },
+};
+
+const workerTask: WorkerTask = {
+  taskBrief,
+  context: {
+    taskId: "task-1",
+    sessionId: runtimeContext.sessionId,
+    projectPath: "/projects/kira",
+    workspaceWrite: true,
+  },
+};
+
+class RecordingCodexClient {
+  readonly requests: CodexRunRequest[] = [];
+
+  constructor(
+    private readonly finalResponse: string,
+    private readonly threadId = "thread-new",
+  ) {}
+
+  async run(request: CodexRunRequest): Promise<CodexRunResult> {
+    this.requests.push(request);
+    return {
+      events: {} as CodexRunResult["events"],
+      stderr: "",
+      exitCode: 0,
+      timedOut: false,
+      threadId: this.threadId,
+      finalResponse: this.finalResponse,
+    };
+  }
+}
+
+async function makeRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "kira-codex-roles-"));
+  roots.push(root);
+  return root;
+}
+
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true })));
+});
+
+describe("CodexReasoner", () => {
+  it("runs read-only, resumes a saved thread, validates its response, and writes schemas beneath the project root", async () => {
+    const projectRoot = await makeRoot();
+    const client = new RecordingCodexClient(
+      JSON.stringify({
+        decision: { action: "respond", response: "I will inspect it first." },
+      }),
+      "thread-resumed",
+    );
+    const reasoner = new CodexReasoner({
+      client,
+      projectRoot,
+      threadId: "thread-saved",
+    });
+
+    await expect(reasoner.decide({ ...runtimeContext, projectPath: projectRoot })).resolves.toEqual({
+      action: "respond",
+      response: "I will inspect it first.",
+    });
+
+    expect(client.requests).toHaveLength(1);
+    expect(client.requests[0]).toMatchObject({
+      cwd: projectRoot,
+      sandbox: "read-only",
+      resumeThreadId: "thread-saved",
+    });
+    expect(reasoner.threadId).toBe("thread-resumed");
+    expect(client.requests[0]?.prompt).toContain("Kira");
+    expect(client.requests[0]?.prompt).toContain("Please add /status.");
+
+    const schemaPath = client.requests[0]!.outputSchemaPath;
+    expect(relative(projectRoot, schemaPath)).not.toMatch(/^\.\.(?:\/|$)/);
+    await expect(readFile(schemaPath, "utf8")).resolves.toContain('"decision"');
+  });
+});
+
+describe("CodexWorker", () => {
+  it("always starts an isolated workspace-write thread and validates its result", async () => {
+    const projectRoot = await makeRoot();
+    const client = new RecordingCodexClient(
+      JSON.stringify({
+        result: {
+          status: "completed",
+          summary: "Added /status.",
+          changedFiles: ["src/status.ts"],
+          verification: [],
+          risks: [],
+        },
+      }),
+    );
+    const worker = new CodexWorker({ client, projectRoot });
+
+    await expect(worker.execute({ ...workerTask, context: { ...workerTask.context, projectPath: projectRoot } })).resolves.toMatchObject({
+      status: "completed",
+      changedFiles: ["src/status.ts"],
+    });
+
+    expect(client.requests).toHaveLength(1);
+    expect(client.requests[0]).toMatchObject({
+      cwd: projectRoot,
+      sandbox: "workspace-write",
+    });
+    expect(client.requests[0]?.resumeThreadId).toBeUndefined();
+    expect(client.requests[0]?.prompt).toContain('"title": "Add status command"');
+    expect(client.requests[0]?.prompt).not.toContain(runtimeContext.sessionId);
+  });
+
+  it("rejects malformed model output as a typed role error before it can be treated as a worker result", async () => {
+    const projectRoot = await makeRoot();
+    const client = new RecordingCodexClient('{"result":{"status":"completed"}}');
+    const worker = new CodexWorker({ client, projectRoot });
+
+    await expect(worker.execute({ ...workerTask, context: { ...workerTask.context, projectPath: projectRoot } })).rejects.toMatchObject({
+      name: "CodexRoleError",
+      code: "invalid_model_output",
+    });
+  });
+});

@@ -1,0 +1,42 @@
+import type { CompletionContext, RuntimeContext } from "../roles.js";
+import { KiraIdentity } from "./kira.js";
+
+function workspaceFacts(context: RuntimeContext): object {
+  return {
+    projectPath: context.projectPath,
+    clean: context.workspace.clean,
+    changedPaths: context.workspace.changedPaths,
+    recentTurns: context.recentTurns,
+    userMessage: context.userMessage,
+    permissions: context.permissions,
+  };
+}
+
+export function buildReasonerPrompt(context: RuntimeContext): string {
+  return [
+    KiraIdentity,
+    "Current facts:",
+    JSON.stringify(workspaceFacts(context), undefined, 2),
+    "Return only JSON that conforms to the supplied decision schema.",
+  ].join("\n\n");
+}
+
+export function buildSummaryPrompt(context: CompletionContext): string {
+  return [
+    KiraIdentity,
+    "Current facts after an approved coding task:",
+    JSON.stringify(
+      {
+        taskBrief: context.task.taskBrief,
+        workerResult: context.result,
+        workspace: {
+          clean: context.workspace.clean,
+          changedPaths: context.workspace.changedPaths,
+        },
+      },
+      undefined,
+      2,
+    ),
+    "Return only JSON that conforms to the supplied decision schema, using a respond decision with a concise factual summary.",
+  ].join("\n\n");
+}
