@@ -18,6 +18,32 @@ npx kira
 
 Run Kira from the repository it should inspect. Its local session state is stored under `.kira/` in that repository.
 
+## Interactive use
+
+Kira is a line-oriented terminal REPL, not a full-screen TUI. After it starts, it prints a short banner and presents a `Kira > ` prompt. Your terminal handles normal input editing, cursor movement, and command history.
+
+Enter a request at the prompt to ask Kira to reason about the work and, when appropriate, delegate a bounded coding task to Codex. For example:
+
+```text
+Kira > Please add docs/mvp-check.md with a short note for this verification. Do not commit the change.
+```
+
+While Kira is working, it prints a concise activity message. It restores the `Kira > ` prompt after every response, status report, or error.
+
+### Local commands
+
+These commands are handled locally and do not call Codex. Command names are case-insensitive.
+
+| Command | What it does |
+| --- | --- |
+| `/help` | Show the available commands. |
+| `/status` | Show the project path, Git cleanliness, Codex role availability, and current session/task state. |
+| `/exit` | Leave Kira. |
+
+Press `Ctrl+C` while a worker task is active to request cancellation; press it again to leave Kira. When no task is active, `Ctrl+C` leaves Kira.
+
+If a request cannot be completed, Kira reports that it was unable to continue and suggests `/status` so you can inspect its local state before retrying.
+
 For development:
 
 ```bash
