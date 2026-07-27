@@ -612,6 +612,15 @@ describe("KiraRuntime", () => {
 
     expect(result).toMatchObject({ outcome: "failed", response: expect.stringContaining("couldn't complete") });
     expect(task).toMatchObject({ status: "finalizing", pendingStatus: "completed", evidence: { changedPaths: ["src/task.ts"] } });
+    vi.restoreAllMocks();
+    const retry = createRuntime(projectRoot, {
+      async decide() { return { action: "respond", response: "Recovered and ready." }; },
+      async summarize() { return "unused"; },
+    }).runtime;
+    await expect(retry.handleUserMessage("Continue.")).resolves.toMatchObject({ response: "Recovered and ready." });
+    const recoveredSession = await new SessionStore(projectRoot).load(result.sessionId);
+    expect(recoveredSession.currentTaskId).toBeUndefined();
+    expect((await recordedTask(projectRoot, result.sessionId)).status).toBe("completed");
   });
 
   it("reconciles a finalizing task after its terminal task write fails", async () => {

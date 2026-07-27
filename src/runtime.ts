@@ -126,8 +126,7 @@ export class KiraRuntime {
   private async loadOrCreateCurrentSession(): Promise<KiraSession> {
     try {
       const session = await this.sessionStore.loadCurrent();
-      await this.sessionStore.reconcileTaskFinalizations(session);
-      return session;
+      return this.sessionStore.reconcileTaskFinalizations(session);
     } catch (error) {
       if (isMissingCurrentSession(error)) {
         return this.sessionStore.create(this.projectPath);

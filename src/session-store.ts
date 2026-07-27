@@ -125,6 +125,13 @@ const KiraTaskRecordSchema = z.strictObject({
   evidence: KiraTaskEvidenceSchema.optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
+}).superRefine((task, context) => {
+  if (task.status === "finalizing" && task.pendingStatus === undefined) {
+    context.addIssue({ code: "custom", message: "Finalizing task requires pendingStatus", path: ["pendingStatus"] });
+  }
+  if (task.status !== "finalizing" && task.pendingStatus !== undefined) {
+    context.addIssue({ code: "custom", message: "Only finalizing task may have pendingStatus", path: ["pendingStatus"] });
+  }
 });
 
 async function atomicWrite(path: string, contents: string): Promise<void> {
@@ -305,14 +312,33 @@ export class SessionStore {
   }
 
   /** Complete task records left in finalizing after a session reached a terminal state. */
-  async reconcileTaskFinalizations(session: KiraSession): Promise<void> {
-    if (session.currentTaskId !== undefined || !["idle", "failed"].includes(session.status)) return;
+  async reconcileTaskFinalizations(session: KiraSession): Promise<KiraSession> {
+    if (session.currentTaskId !== undefined && ["working", "verifying"].includes(session.status)) {
+      const path = this.taskPath(session.id, session.currentTaskId);
+      try {
+        const task = KiraTaskRecordSchema.parse(JSON.parse(await readFile(path, "utf8")));
+        if (task.status === "finalizing" && task.pendingStatus !== undefined) {
+          const { currentTaskId: _currentTaskId, ...withoutTask } = session;
+          const recovered: KiraSession = {
+            ...withoutTask,
+            status: task.pendingStatus === "completed" ? "idle" : "failed",
+          };
+          await this.save(recovered);
+          session = recovered;
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          throw this.wrap("recover task finalization", path, error, session.id);
+        }
+      }
+    }
+    if (session.currentTaskId !== undefined || !["idle", "failed"].includes(session.status)) return session;
     const directory = join(this.sessionDirectory(session.id), "tasks");
     let names: string[];
     try {
       names = await readdir(directory);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return session;
       throw this.wrap("read task directory", directory, error, session.id);
     }
     for (const name of names.filter((entry) => entry.endsWith(".json"))) {
@@ -327,6 +353,7 @@ export class SessionStore {
         throw this.wrap("reconcile task finalization", path, error, session.id);
       }
     }
+    return session;
   }
 
   private sessionDirectory(id: string): string {

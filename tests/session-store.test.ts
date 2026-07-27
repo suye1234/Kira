@@ -319,4 +319,16 @@ describe("SessionStore", () => {
       }),
     ).rejects.toMatchObject({ name: "SessionStoreError", operation: "save task" });
   });
+
+  it("requires pendingStatus only while a task is finalizing", async () => {
+    const projectRoot = await makeProjectRoot();
+    const store = new SessionStore(projectRoot);
+    const session = await store.create(projectRoot);
+    const task = {
+      id: randomUUID(), taskBrief: { title: "Task", goal: "Validate state.", context: [], constraints: [], acceptanceCriteria: ["Valid"], verificationCommands: [], riskLevel: "low" as const },
+      createdAt: "2026-07-27T00:00:00.000Z", updatedAt: "2026-07-27T00:00:00.000Z",
+    };
+    await expect(store.saveTask(session.id, { ...task, status: "finalizing" })).rejects.toMatchObject({ operation: "save task" });
+    await expect(store.saveTask(session.id, { ...task, status: "completed", pendingStatus: "completed" })).rejects.toMatchObject({ operation: "save task" });
+  });
 });
