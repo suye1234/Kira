@@ -58,8 +58,9 @@ describe("Kira plugin package", () => {
       name: "kira",
       version: "0.1.0",
       skills: "./skills/",
-      hooks: "./hooks/hooks.json",
+      author: { name: "suye" },
     })
+    expect(manifest).not.toHaveProperty("hooks")
   })
 
   it("can be installed from the repository marketplace", async () => {
@@ -99,11 +100,13 @@ Create `.codex-plugin/plugin.json`:
   "name": "kira",
   "version": "0.1.0",
   "description": "A long-lived working partner inside Codex.",
+  "author": {
+    "name": "suye"
+  },
   "repository": "https://github.com/suye1234/Kira",
   "license": "MIT",
   "keywords": ["partner", "memory", "policy"],
   "skills": "./skills/",
-  "hooks": "./hooks/hooks.json",
   "interface": {
     "displayName": "Kira",
     "shortDescription": "A consistent working partner inside Codex",

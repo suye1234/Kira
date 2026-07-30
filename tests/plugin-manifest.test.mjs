@@ -12,9 +12,10 @@ describe("Kira Codex plugin metadata", () => {
     expect(manifest).toMatchObject({
       name: "kira",
       version: "0.1.0",
+      author: { name: "suye" },
       skills: "./skills/",
-      hooks: "./hooks/hooks.json",
     });
+    expect(manifest).not.toHaveProperty("hooks");
   });
 
   it("publishes Kira in the local marketplace", () => {
