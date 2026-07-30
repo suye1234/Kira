@@ -1,0 +1,36 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const readJson = (path) =>
+  JSON.parse(readFileSync(resolve(process.cwd(), path), "utf8"));
+
+describe("Kira Codex plugin metadata", () => {
+  it("declares the Kira plugin manifest", () => {
+    const manifest = readJson(".codex-plugin/plugin.json");
+
+    expect(manifest).toMatchObject({
+      name: "kira",
+      version: "0.1.0",
+      skills: "./skills/",
+      hooks: "./hooks/hooks.json",
+    });
+  });
+
+  it("publishes Kira in the local marketplace", () => {
+    const marketplace = readJson(".agents/plugins/marketplace.json");
+
+    expect(marketplace.name).toBe("kira-local");
+    expect(marketplace.plugins).toEqual([
+      {
+        name: "kira",
+        source: { source: "local", path: "./" },
+        policy: {
+          installation: "AVAILABLE",
+          authentication: "ON_INSTALL",
+        },
+        category: "Productivity",
+      },
+    ]);
+  });
+});
