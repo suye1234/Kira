@@ -15,6 +15,10 @@
     "longDescription": "Adds Kira's identity, personal rules, and explicitly enabled project memory to Codex.",
     "developerName": "suye",
     "category": "Productivity",
-    "capabilities": ["Read", "Write"]
+    "capabilities": ["Read", "Write"],
+    "defaultPrompt": [
+      "为当前项目启用 Kira",
+      "记住，这个项目使用 pnpm"
+    ]
   }
 }

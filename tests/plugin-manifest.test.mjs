@@ -15,6 +15,12 @@ describe("Kira Codex plugin metadata", () => {
       version: "0.1.0",
       author: { name: "suye" },
       skills: "./skills/",
+      interface: {
+        defaultPrompt: [
+          "为当前项目启用 Kira",
+          "记住，这个项目使用 pnpm",
+        ],
+      },
     });
     expect(manifest).not.toHaveProperty("hooks");
   });
