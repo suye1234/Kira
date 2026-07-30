@@ -12,16 +12,18 @@ describe("Kira Codex plugin metadata", () => {
 
     expect(manifest).toMatchObject({
       name: "kira",
-      version: "0.1.0",
       author: { name: "suye" },
       skills: "./skills/",
       interface: {
         defaultPrompt: [
           "为当前项目启用 Kira",
           "记住，这个项目使用 pnpm",
+          "使用 Kira 保存一条长期工作资料",
         ],
       },
     });
+    expect(manifest.version).toMatch(/^0\.1\.0(?:\+codex\.\d{14})?$/);
+    expect(manifest.interface.longDescription).toContain("on-demand");
     expect(manifest).not.toHaveProperty("hooks");
   });
 

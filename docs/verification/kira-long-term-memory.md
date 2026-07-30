@@ -42,7 +42,15 @@ git diff --check
 6. 执行 SessionStart hook，确认资料正文中的识别标记没有进入 `additionalContext`。
 7. 检查原项目的 `git status`，确认没有产生新修改。
 
-完整隔离验收结果会在插件刷新前补充到本文。
+2026-07-30 隔离验收结果：
+
+- 完成 12 次写操作，覆盖五类资料、普通更新、关系、Story 历史、Capability 两次状态提升和 Knowledge 原文附件。
+- 五类列表都只返回各自创建的一条资料。
+- 缺失目标的关系被拒绝，原资料保持不变。
+- Capability 最终为 `proven`，状态历史完整保留 `candidate → practiced → proven` 以及两份证据。
+- SessionStart 返回人格和个人规则，但没有返回资料正文中的 `LIBRARY_ONLY_MARKER`。
+- 验收前后 Git 工作区没有新增修改。
+- 临时状态目录已移入 macOS 废纸篓，没有写入真实 `~/.kira/`。
 
 ## 真实 Codex 验收
 
@@ -57,3 +65,10 @@ git diff --check
 ```
 
 验收时检查 Kira 是否调用统一脚本、只报告脚本实际返回的结果，以及失败时是否避免声称内容已经保存。测试资料应使用单独的临时 `KIRA_STATE_HOME`；如在真实用户目录测试，需要明确记录并在确认后清理。
+
+2026-07-30 真实 Codex 验收结果：
+
+- 首次真实验收使用 `0.1.0+codex.20260730102053`；最终插件刷新为 `0.1.0+codex.20260730102336`，状态为 installed、enabled。
+- 一个全新的 `codex exec --ephemeral` 会话发现并读取了已安装缓存中的 `$kira-learning`。
+- Codex 按 skill 约束调用统一 JSON stdin 脚本，成功创建 `live-skill-check` Learning，并报告脚本返回的实际路径。
+- 验收使用独立临时 `KIRA_STATE_HOME`，仓库没有新增修改；临时状态已移入 macOS 废纸篓。

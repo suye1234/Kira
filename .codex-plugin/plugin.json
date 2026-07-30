@@ -1,24 +1,32 @@
 {
   "name": "kira",
-  "version": "0.1.0",
+  "version": "0.1.0+codex.20260730102336",
   "description": "A long-lived working partner inside Codex.",
   "author": {
     "name": "suye"
   },
   "repository": "https://github.com/suye1234/Kira",
   "license": "MIT",
-  "keywords": ["partner", "memory", "policy"],
+  "keywords": [
+    "partner",
+    "memory",
+    "policy"
+  ],
   "skills": "./skills/",
   "interface": {
     "displayName": "Kira",
     "shortDescription": "A consistent working partner inside Codex",
-    "longDescription": "Adds Kira's identity, personal rules, and explicitly enabled project memory to Codex.",
+    "longDescription": "Adds Kira's identity, personal rules, project memory, and an on-demand library for Knowledge, Stories, Learnings, Runbooks, and Capabilities.",
     "developerName": "suye",
     "category": "Productivity",
-    "capabilities": ["Read", "Write"],
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
     "defaultPrompt": [
-      "为当前项目启用 Kira",
-      "记住，这个项目使用 pnpm"
+      "\u4e3a\u5f53\u524d\u9879\u76ee\u542f\u7528 Kira",
+      "\u8bb0\u4f4f\uff0c\u8fd9\u4e2a\u9879\u76ee\u4f7f\u7528 pnpm",
+      "\u4f7f\u7528 Kira \u4fdd\u5b58\u4e00\u6761\u957f\u671f\u5de5\u4f5c\u8d44\u6599"
     ]
   }
 }
