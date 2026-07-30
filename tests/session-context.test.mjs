@@ -1,4 +1,5 @@
 import {
+  mkdir,
   mkdtemp,
   readFile,
   rm,
@@ -131,5 +132,31 @@ describe("Kira session context", () => {
     expect(result.context.length).toBeLessThanOrEqual(CONTEXT_BUDGETS.total);
     expect(result.context).toContain("Content truncated by Kira context budget");
     expect(await readFile(memoriesPath, "utf8")).toContain("M".repeat(100));
+  });
+
+  it("never loads the on-demand library into SessionStart context", async () => {
+    const stateRoot = await createState();
+    const marker = "ON_DEMAND_LIBRARY_SECRET_MARKER";
+    const records = [
+      ["knowledge", "one", "KNOWLEDGE.md"],
+      ["stories", "one", "STORY.md"],
+      ["learnings", "one", "LEARNING.md"],
+      ["runbooks", "one", "RUNBOOK.md"],
+      ["capabilities", "one", "CAPABILITY.md"],
+    ];
+    for (const [directory, id, filename] of records) {
+      const bundle = path.join(stateRoot, directory, id);
+      await mkdir(bundle, { recursive: true });
+      await writeFile(path.join(bundle, filename), marker);
+    }
+
+    const result = await buildSessionContext({
+      stateRoot,
+      identity: projectIdentity(),
+    });
+
+    expect(result.context).not.toContain(marker);
+    expect(result.context).not.toContain("KNOWLEDGE.md");
+    expect(result.context).not.toContain("CAPABILITY.md");
   });
 });

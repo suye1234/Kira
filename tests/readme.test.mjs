@@ -26,4 +26,25 @@ describe("README", () => {
       expect(readme, `README should not include ${retiredTerm}`).not.toContain(retiredTerm)
     }
   })
+
+  test("documents the on-demand long-term memory framework", async () => {
+    const readme = await readFile(new URL("../README.md", import.meta.url), "utf8")
+
+    for (const expected of [
+      "Knowledge",
+      "Story",
+      "Learning",
+      "Runbook",
+      "Capability",
+      "$kira-knowledge",
+      "$kira-story",
+      "$kira-learning",
+      "$kira-runbook",
+      "$kira-capability",
+      "~/.kira/knowledge",
+      "按需",
+    ]) {
+      expect(readme, `README should include ${expected}`).toContain(expected)
+    }
+  })
 })

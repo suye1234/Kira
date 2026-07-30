@@ -2,11 +2,12 @@
 
 Kira 是运行在 Codex 内部的长期工作伙伴。它通过 Codex 插件提供稳定的人格、跨项目个人规则，以及由用户明确启用的项目记忆；用户仍然只需要使用一个 Codex 会话。
 
-当前 MVP 验证三件事：
+当前 MVP 验证四件事：
 
 - Kira 在新会话中保持自然、克制且有判断力的协作方式；
 - 用户明确要求保存的项目事实可以跨会话回忆；
-- 个人规则会在工具执行前阻止直接运行 `gh pr merge`。
+- 个人规则会在工具执行前阻止直接运行 `gh pr merge`；
+- 长期资料可以分类保存，并且只在需要时查阅。
 
 ## 环境要求
 
@@ -55,6 +56,30 @@ Kira 只保存你明确要求记住的事实，不会根据一次对话自动推
 这个项目使用什么包管理器？
 ```
 
+## 长期工作资料
+
+项目记忆适合保存“这个仓库使用 pnpm”一类当前项目事实。更长期、可能跨项目使用的内容，由五类按需资料保存：
+
+- Knowledge：读过或收集过的资料，包括来源、摘要和笔记；保存资料不代表已经掌握。
+- Story：做过或正在做的一件事，可以关联项目，也可以与代码仓库无关。
+- Learning：工作中踩过的坑，以及下次怎样避免。
+- Runbook：可以重复执行的操作步骤，包括前置条件和验证方式。
+- Capability：Kira 已经形成或正在形成的能力，以及它依赖的资料和使用证据。
+
+这些资料不会在每次会话开始时全部加载。只有你明确管理或当前任务需要查阅时，Codex 才会启用对应 skill：
+
+```text
+使用 $kira-knowledge 保存这份 Codex 插件资料。
+使用 $kira-story 创建一个“开发 Kira”的 Story。
+使用 $kira-learning 记下这次分支名前缀的坑。
+使用 $kira-runbook 保存 Kira 插件的安装和验证步骤。
+使用 $kira-capability 创建“使用和维护 Kira”这项 Capability。
+```
+
+创建、更新、查看、列出和建立关系都可以直接用自然语言说明。Kira 不会从普通对话中自动沉淀这些内容，也不会把 `candidate` 能力自动提升为 `practiced` 或 `proven`。
+
+例如，Knowledge 会保存在 `~/.kira/knowledge/<id>/`，其他四类资料也使用各自的同级目录。
+
 ## 数据归属
 
 Kira 的状态集中保存在用户目录 `~/.kira/`，而不是项目仓库：
@@ -64,13 +89,18 @@ Kira 的状态集中保存在用户目录 `~/.kira/`，而不是项目仓库：
 ├── identity.md
 ├── rules.md
 ├── projects.json
-└── projects/
-    └── <project-id>/
-        ├── profile.md
-        └── memories.md
+├── projects/
+│   └── <project-id>/
+│       ├── profile.md
+│       └── memories.md
+├── knowledge/<id>/KNOWLEDGE.md
+├── stories/<id>/STORY.md
+├── learnings/<id>/LEARNING.md
+├── runbooks/<id>/RUNBOOK.md
+└── capabilities/<id>/CAPABILITY.md
 ```
 
-因此，启用项目记忆或保存事实不会在项目中生成 Kira 配置文件，也不会让 Git 工作区变脏。`identity.md` 和 `rules.md` 是可读、可编辑的事实来源；项目索引和项目记忆同样使用本地文件保存。
+因此，启用项目记忆或保存长期资料不会在项目中生成 Kira 配置文件，也不会让 Git 工作区变脏。`identity.md` 和 `rules.md` 是可读、可编辑的事实来源；其他内容同样使用本地 Markdown 文件保存。
 
 测试时可通过 `KIRA_STATE_HOME` 将状态重定向到临时目录。
 
@@ -89,7 +119,8 @@ npm install
 npm test
 ```
 
-自动化测试覆盖状态初始化、项目识别、上下文预算、原子写入、skills、hook 协议和 PR 合并拦截。真实 Codex 会话的验收步骤与证据记录在
-[`docs/verification/codex-native-mvp.md`](docs/verification/codex-native-mvp.md)。
+自动化测试覆盖状态初始化、项目识别、上下文预算、原子写入、长期资料、skills、hook 协议和 PR 合并拦截。真实 Codex 会话的验收步骤与证据记录在
+[`docs/verification/codex-native-mvp.md`](docs/verification/codex-native-mvp.md) 和
+[`docs/verification/kira-long-term-memory.md`](docs/verification/kira-long-term-memory.md)。
 
 旧的独立终端方案仅作为历史资料保存在 `docs/archive/standalone-runtime-mvp/`，不属于当前产品行为。
