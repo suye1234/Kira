@@ -303,4 +303,3 @@ The MVP is complete only when:
 - MCP server exposure;
 - Web or desktop UI;
 - deployment, release, and remote mutation workflows.
-
