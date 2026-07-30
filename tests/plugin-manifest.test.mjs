@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -33,5 +34,12 @@ describe("Kira Codex plugin metadata", () => {
         category: "Productivity",
       },
     ]);
+  });
+
+  it("packages the project enablement skill", () => {
+    expect(existsSync(resolve("skills/kira-enable/SKILL.md"))).toBe(true);
+    expect(
+      existsSync(resolve("skills/kira-enable/scripts/enable.mjs")),
+    ).toBe(true);
   });
 });

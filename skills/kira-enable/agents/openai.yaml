@@ -1,0 +1,4 @@
+interface:
+  display_name: "Enable Kira"
+  short_description: "Enable Kira memory for the current project"
+  default_prompt: "Use $kira-enable to enable Kira memory for this project."
