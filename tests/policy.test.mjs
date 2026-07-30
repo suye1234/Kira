@@ -7,6 +7,7 @@ describe("Kira shell policy", () => {
     "gh   pr   merge 123 --squash",
     "cd /tmp && gh pr merge 123",
     "git status; gh pr merge 123",
+    "git status\ngh pr merge 123",
     "command gh pr merge 123",
   ])("blocks direct pull request merge command: %s", (command) => {
     expect(checkShellCommand(command)).toEqual({

@@ -29,6 +29,7 @@ codex
 2. 选择 `kira-local` 市场中的 `Kira`，完成安装并确认启用。
 3. 结束当前会话，再从需要工作的项目目录启动一个全新的 Codex 会话。
 4. 输入 `/hooks`，查看 Kira 注册的 `SessionStart` 和 `PreToolUse` hooks；确认脚本来自你刚才添加的本地仓库后，信任这些 hooks。
+5. 信任后，再结束当前会话并启动一个全新的 Codex 会话，使 SessionStart hook 从会话开始时加载 Kira。
 
 Kira 不会增加第二套交互界面，也不要求学习 Kira 专属斜杠命令。安装完成后，继续像平时一样与 Codex 对话即可。
 

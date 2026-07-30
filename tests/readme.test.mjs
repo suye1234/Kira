@@ -12,6 +12,7 @@ describe("README", () => {
       "为当前项目启用 Kira",
       "记住",
       "~/.kira",
+      "信任后，再结束当前会话并启动一个全新的 Codex 会话",
     ]) {
       expect(readme, `README should include ${expected}`).toContain(expected)
     }
