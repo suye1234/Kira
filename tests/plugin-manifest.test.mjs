@@ -42,4 +42,15 @@ describe("Kira Codex plugin metadata", () => {
       existsSync(resolve("skills/kira-enable/scripts/enable.mjs")),
     ).toBe(true);
   });
+
+  it("packages the explicit project memory skill", () => {
+    expect(
+      existsSync(resolve("skills/kira-project-memory/SKILL.md")),
+    ).toBe(true);
+    expect(
+      existsSync(
+        resolve("skills/kira-project-memory/scripts/remember.mjs"),
+      ),
+    ).toBe(true);
+  });
 });

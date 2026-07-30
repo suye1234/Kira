@@ -1,0 +1,4 @@
+interface:
+  display_name: "Remember Project Fact"
+  short_description: "Save an explicit fact in Kira project memory"
+  default_prompt: "Use $kira-project-memory to remember this fact for the current project."
