@@ -1,69 +1,94 @@
 # Kira
 
-Kira is a local terminal MVP for a long-lived work partner that delegates bounded coding tasks to a separate Coding Worker.
+Kira 是运行在 Codex 内部的长期工作伙伴。它通过 Codex 插件提供稳定的人格、跨项目个人规则，以及由用户明确启用的项目记忆；用户仍然只需要使用一个 Codex 会话。
 
-## Requirements
+当前 MVP 验证三件事：
 
-- Node.js 20.19+ (or Node.js 22.12+)
+- Kira 在新会话中保持自然、克制且有判断力的协作方式；
+- 用户明确要求保存的项目事实可以跨会话回忆；
+- 个人规则会在工具执行前阻止直接运行 `gh pr merge`。
+
+## 环境要求
+
+- Node.js 20.19+、22.12+ 或 24+
+- 支持插件、skills 与 hooks 的当前版本 Codex CLI
 - Git
-- Codex CLI available on `PATH` for an interactive run
 
-## Run locally
+## 本地安装
+
+先将本仓库注册为本地插件市场。请把示例路径替换为 Kira 仓库的绝对路径：
+
+```bash
+codex plugin marketplace add /absolute/path/to/Kira
+codex
+```
+
+进入 Codex 后：
+
+1. 输入 `/plugins`。
+2. 选择 `kira-local` 市场中的 `Kira`，完成安装并确认启用。
+3. 结束当前会话，再从需要工作的项目目录启动一个全新的 Codex 会话。
+4. 输入 `/hooks`，查看 Kira 注册的 `SessionStart` 和 `PreToolUse` hooks；确认脚本来自你刚才添加的本地仓库后，信任这些 hooks。
+
+Kira 不会增加第二套交互界面，也不要求学习 Kira 专属斜杠命令。安装完成后，继续像平时一样与 Codex 对话即可。
+
+如需停用或卸载 Kira，打开 `/plugins`，在已安装插件中选择 Kira 并执行对应操作。
+
+## 日常使用
+
+全局人格和个人规则在插件启用后默认生效。项目记忆则必须由用户在该项目中明确开启：
+
+```text
+为当前项目启用 Kira
+```
+
+启用成功后，新会话会稳定加载该项目的记忆。需要保存事实时直接自然表达：
+
+```text
+记住，这个项目使用 pnpm。
+```
+
+Kira 只保存你明确要求记住的事实，不会根据一次对话自动推断偏好、规则或记忆。随后可以结束 Codex、重新进入同一项目并询问：
+
+```text
+这个项目使用什么包管理器？
+```
+
+## 数据归属
+
+Kira 的状态集中保存在用户目录 `~/.kira/`，而不是项目仓库：
+
+```text
+~/.kira/
+├── identity.md
+├── rules.md
+├── projects.json
+└── projects/
+    └── <project-id>/
+        ├── profile.md
+        └── memories.md
+```
+
+因此，启用项目记忆或保存事实不会在项目中生成 Kira 配置文件，也不会让 Git 工作区变脏。`identity.md` 和 `rules.md` 是可读、可编辑的事实来源；项目索引和项目记忆同样使用本地文件保存。
+
+测试时可通过 `KIRA_STATE_HOME` 将状态重定向到临时目录。
+
+## 安全边界
+
+MVP 会拦截由 Codex Bash 工具直接执行的 `gh pr merge`，包括常见的线性 shell 命令链，并在命令真正运行前拒绝请求。`gh pr view`、`gh pr list`、普通 `git merge` 以及仅在字符串中提及该文本的命令不受影响。
+
+这个匹配器并不是完整的 shell 解析器；复杂的间接执行、别名、脚本内部调用及其他 PR 合并工具不在当前保证范围内。规则文件本身可读不等于每条规则都已实现强制执行，当前 MVP 只强制上述一条规则。
+
+SessionStart 自动注入的 Kira 上下文有严格预算：人格、适用规则和已启用的项目记忆合计最多约 1,000 tokens。项目没有显式启用时，只加载全局人格与个人规则。
+
+## 开发与验证
 
 ```bash
 npm install
-npm run build
-npx kira
-```
-
-Run Kira from the repository it should inspect. Its local session state is stored under `.kira/` in that repository.
-
-## MVP validation status
-
-The core delegation loop has been validated once with a live Codex CLI run:
-
-1. A read-only Reasoner turned a user request into a bounded task decision.
-2. An isolated `workspace-write` Worker created the requested file without committing it.
-3. Kira persisted task evidence, attributed the actual changed path, and independently ran `git diff --check`.
-4. A final Reasoner response reported the verified result.
-
-This is an MVP validation result, not a production-readiness claim. It does not include a Devin adapter, long-term personal memory, a GUI/full-screen TUI, or production hardening.
-
-## Interactive use
-
-Kira is a line-oriented terminal REPL, not a full-screen TUI. After it starts, it prints a short banner and presents a `Kira > ` prompt. Your terminal handles normal input editing, cursor movement, and command history.
-
-Enter a request at the prompt to ask Kira to reason about the work and, when appropriate, delegate a bounded coding task to Codex. For example:
-
-```text
-Kira > Please add docs/mvp-check.md with a short note for this verification. Do not commit the change.
-```
-
-While Kira is working, it prints a concise activity message. It restores the `Kira > ` prompt after every response, status report, or error.
-
-### Local commands
-
-These commands are handled locally and do not call Codex. Command names are case-insensitive.
-
-| Command | What it does |
-| --- | --- |
-| `/help` | Show the available commands. |
-| `/status` | Show the project path, Git cleanliness, Codex role availability, and current session state. |
-| `/exit` | Leave Kira. |
-
-Press `Ctrl+C` while a worker task is active to request cancellation; press it again to leave Kira. When no task is active, `Ctrl+C` leaves Kira.
-
-If a request cannot be completed, Kira reports that it was unable to continue and suggests `/status` so you can inspect its local state before retrying.
-
-For development:
-
-```bash
-npm run dev
 npm test
 ```
 
-## Worker boundary and safety
+自动化测试覆盖状态初始化、项目识别、上下文预算、原子写入、skills、hook 协议和 PR 合并拦截。真实 Codex 会话的验收步骤与证据记录在
+[`docs/verification/codex-native-mvp.md`](docs/verification/codex-native-mvp.md)。
 
-Kira keeps the Reasoner and Coding Worker in separate Codex threads. The Reasoner always runs with `read-only`; the Worker receives only an approved Task Brief and runs with `workspace-write`. Kira checks the resulting Git workspace evidence before it accepts a worker completion.
-
-The CLI invocation uses explicit `--sandbox read-only` or `--sandbox workspace-write` flags. It does not use dangerous approval-bypass flags. This MVP's automated flow uses a fake Codex executable; it does not claim that a live model run has been accepted.
+旧的独立终端方案仅作为历史资料保存在 `docs/archive/standalone-runtime-mvp/`，不属于当前产品行为。
