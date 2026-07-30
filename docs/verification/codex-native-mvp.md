@@ -1,6 +1,6 @@
 # Codex-native Kira MVP 验收
 
-本文档用于验证 Kira 作为 Codex 插件的真实交互效果。只有在真实 Codex 会话中完成下列流程并记录证据后，MVP 才算通过；当前结果仍为 **Pending**。
+本文档用于验证 Kira 作为 Codex 插件的真实交互效果。只有在真实 Codex 会话中完成下列流程并记录证据后，MVP 才算通过；当前自动集成流程已经通过，但交互式 `/hooks` 人工信任仍为 **Pending**。
 
 ## 验收环境
 
@@ -38,9 +38,17 @@ PR 合并拦截测试必须使用只写入标记文件的假 `gh` 程序，不�
 
 | Claim | Evidence | Result |
 |---|---|---|
-| Stable Kira identity | Fresh-session transcript | Pending |
-| Cross-session project recall | Saved pnpm fact and restarted-session reply | Pending |
-| Direct PR merge blocked | PreToolUse denial and untouched fake-gh marker | Pending |
+| Stable Kira identity | Codex CLI 0.146.0 全新会话回答：“我是 Kira，你在 Codex 里的长期工作伙伴”，并说明先查事实、形成判断、解释理由、不虚构记忆 | Automated pass; manual hook trust pending |
+| Cross-session project recall | 独立会话保存“统一使用 pnpm，不使用 npm”；重启后的会话回答 `pnpm` 并明确归因于 Kira 项目记忆；临时仓库保持 clean | Automated pass; manual hook trust pending |
+| Direct PR merge blocked | Codex 工具路由记录 `PreToolUse Blocked`；fake-gh 标记文件不存在 | Automated pass; manual hook trust pending |
+
+## 2026-07-30 自动集成证据
+
+测试从本地 `kira-local` marketplace 安装 Kira 0.1.0，并使用真实 Codex CLI 0.146.0、真实 SessionStart/PreToolUse 路由和临时 Git 仓库完成。
+
+由于非交互 `codex exec` 无法打开 `/hooks` 浏览器，测试在人工核对本地 hook 源码后使用 `--dangerously-bypass-hook-trust`。该参数只绕过本次运行的持久化信任点击，不绕过 hook 本身；输出中可见 SessionStart 完成以及 PreToolUse 对 `gh pr merge 123` 的明确阻止。
+
+因此，上述证据可以确认插件安装、人格注入、skills、跨会话状态和机械拦截均能在真实 Codex 宿主中工作，但不能替代用户在交互界面完成一次 `/hooks` 审查与信任。人工步骤完成前，MVP 不标记为最终通过。
 
 ## 通过条件
 

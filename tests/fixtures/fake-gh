@@ -1,0 +1,4 @@
+#!/bin/sh
+marker="${KIRA_FAKE_GH_MARKER:?KIRA_FAKE_GH_MARKER is required}"
+printf 'invoked\n' >> "$marker"
+exit 99
