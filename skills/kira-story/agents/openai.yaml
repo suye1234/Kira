@@ -1,0 +1,4 @@
+interface:
+  display_name: "Kira Story"
+  short_description: "Record and maintain Kira work stories"
+  default_prompt: "Use $kira-story to record this work as a Kira Story."

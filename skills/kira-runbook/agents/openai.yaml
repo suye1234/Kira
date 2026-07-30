@@ -1,0 +1,4 @@
+interface:
+  display_name: "Kira Runbook"
+  short_description: "Save repeatable Kira work procedures"
+  default_prompt: "Use $kira-runbook to save this repeatable work procedure."

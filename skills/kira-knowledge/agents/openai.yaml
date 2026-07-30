@@ -1,0 +1,4 @@
+interface:
+  display_name: "Kira Knowledge"
+  short_description: "Save and manage Kira knowledge records"
+  default_prompt: "Use $kira-knowledge to save this material as Kira knowledge."

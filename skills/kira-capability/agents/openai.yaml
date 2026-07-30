@@ -1,0 +1,4 @@
+interface:
+  display_name: "Kira Capability"
+  short_description: "Track Kira capabilities and maturity"
+  default_prompt: "Use $kira-capability to record or update this Kira capability."

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Kira Learning"
+  short_description: "Save and revisit Kira work lessons"
+  default_prompt: "Use $kira-learning to save this lesson for future work."
