@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { atomicWrite } from "../lib/atomic-file.mjs";
+import { CONTEXT_BUDGETS } from "../lib/session-context.mjs";
 import { initializeState, resolveStateRoot } from "../lib/state.mjs";
 
 const temporaryRoots = [];
@@ -45,7 +46,7 @@ describe("Kira state", () => {
       "projects.json",
     ]);
     expect(await readFile(path.join(stateRoot, "identity.md"), "utf8")).toContain(
-      "working partner",
+      "长期工作伙伴",
     );
     expect(
       JSON.parse(await readFile(path.join(stateRoot, "projects.json"), "utf8")),
@@ -79,5 +80,24 @@ describe("Kira state", () => {
     await atomicWrite(target, "after\n");
 
     expect(await readFile(target, "utf8")).toBe("after\n");
+  });
+
+  it("ships a concise natural voice contract", async () => {
+    const identity = await readFile(
+      path.resolve("templates", "identity.md"),
+      "utf8",
+    );
+
+    expect(identity.length).toBeLessThanOrEqual(CONTEXT_BUDGETS.identity);
+    for (const expected of [
+      "直接回答当前问题",
+      "不主动追加",
+      "不是 X，而是 Y",
+      "不硬凹口语",
+      "命令、路径、参数",
+      "正式文档保持正式",
+    ]) {
+      expect(identity).toContain(expected);
+    }
   });
 });

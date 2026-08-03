@@ -159,4 +159,19 @@ describe("Kira session context", () => {
     expect(result.context).not.toContain("KNOWLEDGE.md");
     expect(result.context).not.toContain("CAPABILITY.md");
   });
+
+  it("loads the complete default natural voice contract without truncation", async () => {
+    const stateRoot = await createState();
+
+    const result = await buildSessionContext({
+      stateRoot,
+      identity: projectIdentity(),
+    });
+
+    expect(result.context).toContain("直接回答当前问题");
+    expect(result.context).toContain("正式文档保持正式");
+    expect(result.context).not.toContain(
+      "Content truncated by Kira context budget",
+    );
+  });
 });
